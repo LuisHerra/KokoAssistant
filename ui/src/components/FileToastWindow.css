@@ -1,0 +1,70 @@
+/* ── FileToastWindow CSS (Separate Window Top-Right Screen) ── */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.toast-empty-container {
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+}
+
+.toast-window-root {
+  width: calc(100vw - 16px);
+  max-width: 420px;
+  margin: 8px auto;
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: toastWindowPopIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toastWindowPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-window-root .transfer-visualizer-card {
+  margin: 0 !important;
+  border-radius: 14px;
+  background: rgba(248, 250, 252, 0.98);
+  backdrop-filter: blur(20px);
+}
+
+.toast-countdown-track {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3.5px;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.toast-countdown-fill {
+  height: 100%;
+  width: 100%;
+  background: #84CC16;
+  animation: toastCountdownShrink 4.5s linear forwards;
+}
+
+.toast-countdown-fill.is-paused {
+  animation-play-state: paused;
+}
+
+@keyframes toastCountdownShrink {
+  from { width: 100%; }
+  to   { width: 0%; }
+}
