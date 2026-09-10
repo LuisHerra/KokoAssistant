@@ -86,6 +86,15 @@ class TestIntentParser(unittest.TestCase):
         self.assertEqual(res4.parameters.get("action"), "open")
         self.assertEqual(res4.parameters.get("target"), "escritorio")
 
+    def test_close_assistant_intents(self):
+        """Voice queries requesting to close the assistant must map to SYSTEM_ACTION close koko."""
+        queries = ["cierra el asistente", "ciérrate", "cierrate", "cierra koko", "salir de koko", "apaga el asistente"]
+        for q in queries:
+            res = self.parser.parse(q)
+            self.assertEqual(res.intent, IntentType.SYSTEM_ACTION, f"Failed on query '{q}'")
+            self.assertEqual(res.parameters.get("action"), "close", f"Failed on query '{q}'")
+            self.assertEqual(res.parameters.get("target"), "koko", f"Failed on query '{q}'")
+
 
 if __name__ == "__main__":
     unittest.main()

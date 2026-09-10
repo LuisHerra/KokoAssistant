@@ -21,16 +21,73 @@ from koko.tools.base import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
 
-# Ultra-fast low-latency models on Google AI (Free Tier: 1500 RPD, 0 credit card)
+# Ultra-fast low-latency vision models on Google AI
 GEMINI_VISION_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash",
-    "gemini-flash-latest"
+    "gemini-2.0-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash",
+    "gemini-1.5-flash",
 ]
 
 _session = requests.Session()
+
+
+def capture_screen_as_text(gemini_api_key: Optional[str] = None) -> Optional[str]:
+    """
+    Fast screen capture + OCR/summary for auto context injection in Ultra and Auto-Ultra modes.
+    Returns a concise text summary of what is visible on screen, or None on failure.
+    """
+    key = gemini_api_key or os.getenv("GEMINI_API_KEY")
+    img = capture_screen_image()
+    if not img:
+        return None
+
+    img_b64 = optimize_image_for_vision(img, max_dim=800, quality=60)
+    prompt = (
+        "Describe de forma muy concisa los elementos principales visibles en pantalla: "
+        "ventanas activas, texto clave, código o mensajes de error visibles si los hay. "
+        "Sé directo, factual y breve (máximo 100 palabras). Sin introducciones."
+    )
+
+    if not key:
+        return None
+
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {
+                        "inline_data": {
+                            "mime_type": "image/jpeg",
+                            "data": img_b64
+                        }
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "maxOutputTokens": 200,
+            "temperature": 0.1
+        }
+    }
+
+    headers = {"Content-Type": "application/json"}
+    for model in GEMINI_VISION_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        try:
+            resp = _session.post(url, headers=headers, json=payload, timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if candidates and "content" in candidates[0]:
+                    parts = candidates[0]["content"].get("parts", [])
+                    if parts and "text" in parts[0]:
+                        return parts[0]["text"].strip()
+        except Exception as e:
+            logger.debug(f"[capture_screen_as_text] Error querying {model}: {e}")
+
+    return None
 
 
 def _hide_koko_windows() -> List[int]:

@@ -98,7 +98,9 @@ def launch_tauri() -> subprocess.Popen:
     # 1. Try pre-built binary first (production release or debug build)
     app_candidates = [
         os.path.join("src-tauri", "target", "release", "KokoAssistant.exe"),
+        os.path.join("src-tauri", "target", "release", "koko-assistant-ui.exe"),
         os.path.join("src-tauri", "target", "debug", "KokoAssistant.exe"),
+        os.path.join("src-tauri", "target", "debug", "koko-assistant-ui.exe"),
     ]
     for candidate in app_candidates:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), candidate)

@@ -10,6 +10,8 @@ class AssistantConfig(BaseModel):
     language: str = "es"
     fallback_languages: List[str] = Field(default_factory=lambda: ["en", "fr"])
     verbosity: str = "concise"  # "concise" (1-2 frases para voz) | "detailed" (explicativa)
+    ultra_mode: bool = False    # True: desactiva pattern matching y usa siempre el clasificador LLM con prompt exhaustivo
+    auto_ultra: bool = True     # True: activa automáticamente el Modo Ultra (LLM) de forma silenciosa en consultas complejas o ambiguas
 
 
 class WakeWordConfig(BaseModel):
@@ -23,6 +25,7 @@ class WakeWordConfig(BaseModel):
 class GamingModeConfig(BaseModel):
     auto_detect: bool = True
     check_interval_seconds: float = 2.0
+    stt_model_gaming: str = "small"  # STT model used in Gaming Mode. Options: "tiny", "base", "small", "medium". Smaller = less CPU/VRAM.
     game_executables: List[str] = Field(default_factory=lambda: [
         "FortniteClient-Win64-Shipping.exe",
         "Valorant-Win64-Shipping.exe",
@@ -41,6 +44,10 @@ class ProvidersConfig(BaseModel):
     nlu: str = "groq_llama"
     tts_cloud: str = "edge_tts"
     tts_local: str = "piper"
+    # Model selection for NLU classification and AI response generation.
+    # Accepted values: "auto" (default fallback chain), "claude-haiku", "claude-sonnet", "groq", "gemini"
+    nlu_classifier_model: str = "auto"   # Model used for intent classification (NLU)
+    response_model: str = "auto"         # Model used for conversational AI responses
 
 
 class FilesystemConfig(BaseModel):
@@ -50,16 +57,37 @@ class FilesystemConfig(BaseModel):
     audit_log: bool = True               # Append-only audit log at ~/.koko/audit.jsonl
 
 
+class AutomationsConfig(BaseModel):
+    clipboard_hotkey: str = "ctrl+alt+k"           # Hotkey to capture selected text as context
+    clipboard_enabled: bool = True                  # Enable/disable clipboard hotkey watcher
+    whatsapp_contacts: Dict[str, str] = Field(      # Name → phone number (+countrycode...)
+        default_factory=dict
+    )
+
+
+class MacroConfig(BaseModel):
+    name: str
+    description: str = ""
+    triggers: List[str] = Field(default_factory=list)
+    commands: List[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
 class AppConfig(BaseModel):
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     wakeword: WakeWordConfig = Field(default_factory=WakeWordConfig)
     gaming_mode: GamingModeConfig = Field(default_factory=GamingModeConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     filesystem: FilesystemConfig = Field(default_factory=FilesystemConfig)
+    automations: AutomationsConfig = Field(default_factory=AutomationsConfig)
+    macros: List[MacroConfig] = Field(default_factory=list)
     groq_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
     anthropic_api_key: Optional[str] = None
     serper_api_key: Optional[str] = None     # Serper.dev (Google search)
+    openai_api_key: Optional[str] = None     # OpenAI ChatGPT (gpt-4o, gpt-4o-mini)
+    perplexity_api_key: Optional[str] = None # Perplexity AI (sonar, sonar-pro)
+    deepseek_api_key: Optional[str] = None   # DeepSeek (deepseek-chat, deepseek-reasoner)
     voice_auth_enabled: bool = False         # False = solo-user mode (auto-approve elevations)
 
 
@@ -84,6 +112,26 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
 
     data: Dict[str, Any] = {}
     
+    # Auto-initialize config.yaml and .env from example templates on first run
+    root_dir = Path(__file__).resolve().parent.parent.parent
+    local_cfg = Path("config.yaml")
+    example_cfg = Path("config.example.yaml")
+    if not local_cfg.exists() and example_cfg.exists():
+        try:
+            import shutil
+            shutil.copy(example_cfg, local_cfg)
+        except Exception:
+            pass
+
+    local_env = Path(".env")
+    example_env = Path(".env.example")
+    if not local_env.exists() and example_env.exists():
+        try:
+            import shutil
+            shutil.copy(example_env, local_env)
+        except Exception:
+            pass
+
     paths_to_check = [
         config_path,
         "config.yaml",
@@ -103,13 +151,31 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
     raw_gemini = data.get("api_keys", {}).get("gemini")
     raw_anthropic = data.get("api_keys", {}).get("anthropic")
     raw_serper = data.get("api_keys", {}).get("serper")
+    raw_openai = data.get("api_keys", {}).get("openai")
+    raw_perplexity = data.get("api_keys", {}).get("perplexity")
+    raw_deepseek = data.get("api_keys", {}).get("deepseek")
 
     groq_key = _clean_key(raw_groq, "GROQ_API_KEY")
     gemini_key = _clean_key(raw_gemini, "GEMINI_API_KEY")
     anthropic_key = _clean_key(raw_anthropic, "ANTHROPIC_API_KEY")
     serper_key = _clean_key(raw_serper, "SERPER_API_KEY")
+    openai_key = _clean_key(raw_openai, "OPENAI_API_KEY")
+    perplexity_key = _clean_key(raw_perplexity, "PERPLEXITY_API_KEY")
+    deepseek_key = _clean_key(raw_deepseek, "DEEPSEEK_API_KEY")
 
     fs_data = data.get("filesystem", {})
+    automations_data = data.get("automations", {}) or {}
+    # whatsapp_contacts may be None in YAML when all entries are commented out
+    if "whatsapp_contacts" in automations_data and automations_data["whatsapp_contacts"] is None:
+        automations_data["whatsapp_contacts"] = {}
+
+    macros_raw = data.get("macros", []) or []
+    parsed_macros = []
+    for m in macros_raw:
+        if isinstance(m, dict):
+            parsed_macros.append(MacroConfig(**m))
+        elif isinstance(m, MacroConfig):
+            parsed_macros.append(m)
 
     return AppConfig(
         assistant=AssistantConfig(**data.get("assistant", {})),
@@ -117,9 +183,14 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
         gaming_mode=GamingModeConfig(**data.get("gaming_mode", {})),
         providers=ProvidersConfig(**data.get("providers", {})),
         filesystem=FilesystemConfig(**fs_data),
+        automations=AutomationsConfig(**automations_data),
+        macros=parsed_macros,
         groq_api_key=groq_key,
         gemini_api_key=gemini_key,
         anthropic_api_key=anthropic_key,
         serper_api_key=serper_key,
+        openai_api_key=openai_key,
+        perplexity_api_key=perplexity_key,
+        deepseek_api_key=deepseek_key,
         voice_auth_enabled=data.get("voice_auth_enabled", False),
     )

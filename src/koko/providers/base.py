@@ -7,7 +7,7 @@ class BaseSTTProvider(abc.ABC):
     """Abstract Speech-to-Text provider interface."""
     
     @abc.abstractmethod
-    def transcribe(self, pcm_data: bytes) -> str:
+    def transcribe(self, pcm_data: bytes, language: Optional[str] = None, **kwargs) -> str:
         pass
 
 

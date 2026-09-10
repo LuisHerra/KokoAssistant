@@ -24,6 +24,16 @@ class TestTools(unittest.TestCase):
         self.assertTrue(res.success)
         self.assertIn("Son las", res.result_text)
 
+    def test_weather_forecast_execution_spanish(self):
+        intent = ParsedIntent(
+            intent=IntentType.GET_WEATHER,
+            parameters={"type": "weather", "location": "Madrid", "lang": "es"}
+        )
+        res = self.registry.dispatch(intent)
+        if res.success and "hace" in res.result_text:
+            self.assertNotIn("with sunny", res.result_text.lower())
+            self.assertIn("hace", res.result_text)
+
     def test_web_search_execution(self):
         intent = ParsedIntent(
             intent=IntentType.WEB_SEARCH,

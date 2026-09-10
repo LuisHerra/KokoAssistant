@@ -154,16 +154,35 @@ def needs_search_llm(
         clean = raw.strip().lower()
         return clean.startswith("yes") or clean == "sí" or clean == "si"
 
-    # ── 1. Groq llama-3.1-8b-instant (fastest, free) ────────────────────────
+    # ── 1. Claude Haiku (fastest, high accuracy) ───────────────────────────
+    if _anthropic_key and _anthropic_key.startswith("sk-ant-"):
+        try:
+            import anthropic as _anthropic
+            client = _anthropic.Anthropic(api_key=_anthropic_key)
+            res = client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=5,
+                system=system_msg,
+                messages=[{"role": "user", "content": text}],
+                timeout=3.0,
+            )
+            answer = res.content[0].text if res.content else ""
+            result = _parse_answer(answer)
+            logger.info(f"needs_search_llm [Claude] '{text[:40]}' → {answer!r} → {result}")
+            return result
+        except Exception as e:
+            logger.debug(f"needs_search_llm Claude failed: {e}")
+
+    # ── 2. Groq (Fast LPU) ──────────────────────────────────────────────────
     if _groq_key and _groq_key.startswith("gsk_"):
         try:
             payload = _json.dumps({
-                "model": "llama-3.1-8b-instant",
+                "model": "openai/gpt-oss-20b",
                 "messages": [
                     {"role": "system", "content": system_msg},
                     {"role": "user", "content": text}
                 ],
-                "max_tokens": 3,
+                "max_tokens": 5,
                 "temperature": 0.0,
             }).encode()
             req = _req.Request(
@@ -172,7 +191,7 @@ def needs_search_llm(
                 headers={"Authorization": f"Bearer {_groq_key}", "Content-Type": "application/json"},
                 method="POST",
             )
-            with _req.urlopen(req, timeout=4) as resp:
+            with _req.urlopen(req, timeout=3) as resp:
                 data = _json.loads(resp.read().decode())
             answer = data["choices"][0]["message"]["content"]
             result = _parse_answer(answer)
@@ -181,51 +200,32 @@ def needs_search_llm(
         except Exception as e:
             logger.debug(f"needs_search_llm Groq failed: {e}")
 
-    # ── 2. Gemini 2.0 / 1.5 Flash ─────────────────────────────────────────────
+    # ── 3. Gemini 3.5 Flash Lite ─────────────────────────────────────────────
     if _gemini_key:
-        for g_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest"):
-            try:
-                payload = _json.dumps({
-                    "model": g_model,
-                    "messages": [
-                        {"role": "system", "content": system_msg},
-                        {"role": "user", "content": text}
-                    ],
-                    "max_tokens": 3,
-                    "temperature": 0.0,
-                }).encode()
-                req = _req.Request(
-                    f"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                    data=payload,
-                    headers={"Authorization": f"Bearer {_gemini_key}", "Content-Type": "application/json"},
-                    method="POST",
-                )
-                with _req.urlopen(req, timeout=5) as resp:
-                    data = _json.loads(resp.read().decode())
-                answer = data["choices"][0]["message"]["content"]
-                result = _parse_answer(answer)
-                logger.info(f"needs_search_llm [Gemini/{g_model}] '{text[:40]}' → {answer!r} → {result}")
-                return result
-            except Exception as e:
-                logger.debug(f"needs_search_llm Gemini ({g_model}) failed: {e}")
-
-    # ── 3. Claude Haiku (last resort) ────────────────────────────────────────
-    if _anthropic_key and _anthropic_key.startswith("sk-ant-"):
         try:
-            import anthropic as _anthropic
-            client = _anthropic.Anthropic(api_key=_anthropic_key)
-            res = client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=3,
-                system=system_msg,
-                messages=[{"role": "user", "content": text}]
+            payload = _json.dumps({
+                "model": "gemini-3.5-flash-lite",
+                "messages": [
+                    {"role": "system", "content": system_msg},
+                    {"role": "user", "content": text}
+                ],
+                "max_tokens": 5,
+                "temperature": 0.0,
+            }).encode()
+            req = _req.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                data=payload,
+                headers={"Authorization": f"Bearer {_gemini_key}", "Content-Type": "application/json"},
+                method="POST",
             )
-            answer = res.content[0].text
+            with _req.urlopen(req, timeout=3.5) as resp:
+                data = _json.loads(resp.read().decode())
+            answer = data["choices"][0]["message"]["content"]
             result = _parse_answer(answer)
-            logger.info(f"needs_search_llm [Claude] '{text[:40]}' → {answer!r} → {result}")
+            logger.info(f"needs_search_llm [Gemini] '{text[:40]}' → {answer!r} → {result}")
             return result
         except Exception as e:
-            logger.debug(f"needs_search_llm Claude failed: {e}")
+            logger.debug(f"needs_search_llm Gemini failed: {e}")
 
     logger.debug("needs_search_llm: all providers failed, defaulting False")
     return False
@@ -462,19 +462,23 @@ class WebResearchTool(BaseTool):
         # Synthesize via LLM if keys available for elegant spoken output
         from koko.providers.ai_router import call_base_layer
         
+        wants_links = any(w in query.lower() for w in ("enlace", "enlaces", "trailer", "trailers", "tráiler", "tráilers", "link", "links", "url", "urls", "página", "pagina", "web", "fuente", "fuentes"))
+
         if lang == "en":
+            link_inst = " If links, trailers, websites, or sources were requested, explicitly include the relevant URLs from the search results." if wants_links else " in 1 or 2 fluent sentences."
             prompt = (
                 f"Based on the following web search results for the query '{query}', "
-                f"answer the user's question clearly, naturally, and accurately in 1 or 2 fluent sentences. "
+                f"answer the user's question clearly, naturally, and accurately{link_inst} "
                 f"You MUST reply strictly in ENGLISH. Include the exact key facts and context "
-                f"so it sounds completely natural when spoken aloud. Do not use emojis or bullet points.\n\n{context}"
+                f"so it sounds completely natural. Do not use emojis.\n\n{context}"
             )
         else:
+            link_inst = " Si se solicitan enlaces, tráilers, páginas web o fuentes, incluye explícitamente las URLs correspondientes de los resultados." if wants_links else " en 1 o 2 oraciones fluidas."
             prompt = (
                 f"Basándote en los siguientes resultados de búsqueda web para la consulta '{query}', "
-                f"responde a la pregunta del usuario de manera clara, natural y precisa en 1 o 2 oraciones fluidas. "
-                f"Debes responder estrictamente en ESPAÑOL. Incluye los datos exactos (ej. equipos, marcador/resultado completo, fechas o contexto clave) "
-                f"de modo que se entienda perfectamente al ser escuchado en voz alta. No uses emojis ni viñetas.\n\n{context}"
+                f"responde a la pregunta del usuario de manera clara, natural y precisa{link_inst} "
+                f"Debes responder estrictamente en ESPAÑOL. Incluye los datos exactos y el contexto clave. "
+                f"No uses emojis.\n\n{context}"
             )
         
         synthesized = call_base_layer(
@@ -494,5 +498,15 @@ class WebResearchTool(BaseTool):
                 summary = f"Sobre '{query}': {' — '.join(snippets)}"
             else:
                 summary = f"Información sobre '{query}': {context[:200]}"
+
+        # If user explicitly requested links/trailers and none were included in summary, append top URLs from results
+        if wants_links and "http" not in summary:
+            top_links = []
+            for r in result.get("results", [])[:3]:
+                u = r.get("url")
+                if u and u.startswith("http") and u not in top_links:
+                    top_links.append(f"{r.get('title', 'Enlace')}: {u}")
+            if top_links:
+                summary = f"{summary}\n\nEnlaces y tráilers:\n" + "\n".join(top_links)
 
         return ToolResult(success=True, result_text=summary, data={"context": context, "raw": result})

@@ -59,6 +59,28 @@ class AudioPlayer:
         return cls._is_playing
 
     @classmethod
+    def play_wake_chime(cls):
+        """
+        Plays a crisp, high-tech two-tone activation chime (D5 -> A5)
+        to signal that the assistant heard the wakeword and is listening.
+        """
+        import threading
+        def _chime_thread():
+            try:
+                if sys.platform == "win32":
+                    import winsound
+                    # 587Hz (D5) 75ms -> 880Hz (A5) 110ms pleasant ascending tone
+                    winsound.Beep(587, 75)
+                    time.sleep(0.015)
+                    winsound.Beep(880, 110)
+                else:
+                    logger.info("[AudioPlayer] Wake chime triggered.")
+            except Exception as e:
+                logger.debug(f"[AudioPlayer] Chime error: {e}")
+
+        threading.Thread(target=_chime_thread, daemon=True, name="WakeChimeThread").start()
+
+    @classmethod
     def play_audio_stream(cls, audio_generator):
         """
         Streams audio chunks from a generator for near-instant TTS playback.

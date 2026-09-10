@@ -1,68 +1,91 @@
-# Configuration for KokoAssistant v2
-# Copy to config.yaml and fill in your values.
+# ==============================================================================
+# KokoAssistant v2 — Archivo de Configuración de Ejemplo
+# ==============================================================================
+# Copia este archivo como 'config.yaml' o deja que Koko lo inicialice automáticamente.
 
 assistant:
-  name: "Koko"
-  language: "es"
-  fallback_languages: ["en", "fr"]
-  verbosity: "concise"              # "concise" (1-2 frases para voz) | "detailed" (explicaciones detalladas)
+  name: Koko
+  language: es                  # Idioma principal: es, en, fr, de, it, pt, ca
+  fallback_languages:
+    - en
+    - fr
+  verbosity: concise            # 'concise' (1-2 frases para voz) | 'detailed' (explicativa)
+  ultra_mode: false             # true: desactiva pattern matching y usa siempre LLM
+  auto_screen_context: true     # Captura contexto de pantalla automáticamente en modo Ultra
 
 wakeword:
-  engine: "openwakeword"   # openwakeword | porcupine
-  model_name: "alexa"      # default openwakeword model or path to custom model
-  threshold: 0.5
+  engine: openwakeword          # Motor de palabra clave
+  model_name: alexa             # Modelo de wakeword: 'alexa', 'hey_mycroft', etc.
+  threshold: 0.5                # Sensibilidad de detección (0.0 a 1.0)
   sample_rate: 16000
   chunk_size: 1280
 
 gaming_mode:
-  auto_detect: true
+  auto_detect: true             # Detecta si hay un juego en ejecución
   check_interval_seconds: 2.0
+  stt_model_gaming: small       # Modelo ligero de STT durante partidas
   game_executables:
-    - "FortniteClient-Win64-Shipping.exe"
-    - "Valorant-Win64-Shipping.exe"
-    - "League of Legends.exe"
-    - "CS2.exe"
-    - "Overwatch.exe"
-    - "GTA5.exe"
-    - "Cyberpunk2077.exe"
+    - FortniteClient-Win64-Shipping.exe
+    - Valorant-Win64-Shipping.exe
+    - League of Legends.exe
+    - CS2.exe
+    - Overwatch.exe
+    - GTA5.exe
+    - Cyberpunk2077.exe
 
 providers:
-  stt_cloud: "groq_whisper"
-  stt_local: "faster_whisper"
-  stt_model: "medium"            # Model size: "tiny", "base", "small", "medium" (default), "large-v3-turbo", "large-v3"
-  stt_device: "auto"             # "auto", "cpu", "cuda"
-  stt_compute_type: "auto"        # "auto", "int8", "float16", "float32"
-  nlu: "groq_llama"
-  tts_cloud: "edge_tts"
-  tts_local: "piper"
+  stt_cloud: groq_whisper       # STT en la nube (Groq Whisper ~250ms)
+  stt_local: faster_whisper     # STT local de respaldo
+  stt_model: large-v3-turbo     # Modelo por defecto
+  stt_device: auto              # 'auto', 'cpu', 'cuda'
+  stt_compute_type: auto
+  nlu: groq_llama               # NLU por defecto
+  tts_cloud: edge_tts           # TTS en la nube gratuito de alta fidelidad
+  tts_local: piper              # TTS local de respaldo
+  nlu_classifier_model: auto    # 'auto', 'groq', 'gemini', 'claude-haiku'
+  response_model: auto          # 'auto', 'groq', 'gemini', 'claude-sonnet', 'gpt-4o'
 
-# ── API Keys ─────────────────────────────────────────────────────────────────
-# Set values directly here or via environment variables.
+# Claves de API — Se leen automáticamente desde el archivo .env o variables de entorno
 api_keys:
-  groq: "${GROQ_API_KEY}"           # gsk_... — STT + Groq Llama fallback
-  gemini: "${GEMINI_API_KEY}"       # Primary NLU/chat layer
-  anthropic: "${ANTHROPIC_API_KEY}" # Claude Haiku (last resort) + Claude Sonnet 4.5 (complex)
-  serper: "${SERPER_API_KEY}"       # Serper.dev — Google Search results (optional, DDG fallback if missing)
+  groq: 
+  gemini: 
+  anthropic: 
+  serper: 
+  openai: 
+  perplexity: 
+  deepseek: 
 
-# ── Filesystem Access ─────────────────────────────────────────────────────────
-# scope: "extended"    → full user home directory (C:\Users\<you>\) [DEFAULT]
-#        "restricted"  → only paths listed in allowed_paths
 filesystem:
-  scope: "extended"
-  allowed_paths: []        # Only used when scope=restricted. Example: ["C:\\Users\\you\\Documents"]
-  denied_paths: []         # Always blocked. Example: ["C:\\Users\\you\\Private"]
-  audit_log: true          # Append audit entries to ~/.koko/audit.jsonl
+  scope: restricted             # 'restricted' (seguro) o 'extended'
+  allowed_paths: []             # Rutas permitidas si scope=restricted
+  denied_paths: []              # Rutas siempre denegadas
+  audit_log: true               # Registro en ~/.koko/audit.jsonl
 
-# ── Voice Auth ────────────────────────────────────────────────────────────────
-# false (default) = solo-user mode: elevated actions (delete, shutdown, push) auto-approved.
-# true            = assistant asks for verbal confirmation before destructive actions.
-voice_auth_enabled: false
+voice_auth_enabled: false       # false = modo usuario único (auto-aprueba elevaciones)
 
-# ── KokoAccount Services ──────────────────────────────────────────────────────
-# Add tokens for connected services. Leave empty or omit to disable.
-# koko_account:
-#   kokomusic_token: "${KOKOMUSIC_TOKEN}"
-#   airme_token: "${AIRME_TOKEN}"
-#   ido_token: "${IDO_TOKEN}"
-#   kokoai_token: "${KOKOAI_TOKEN}"
-#   stackflow_token: "${STACKFLOW_TOKEN}"
+automations:
+  clipboard_hotkey: ctrl+alt+k  # Atajo para capturar texto seleccionado como contexto
+  clipboard_enabled: true
+  whatsapp_contacts:            # Contactos frecuentes (nombre: '+prefijonumero')
+    amigo: '+34600000000'
+    trabajo: '+34600000001'
+
+macros:
+  - name: modo_trabajo
+    description: Prepara el entorno de desarrollo y trabajo
+    triggers:
+      - modo trabajo
+      - inicia modo trabajo
+      - a trabajar
+    commands:
+      - abre visual studio code
+      - pon el volumen al 30%
+  - name: modo_relax
+    description: Pone música y volumen moderado para descansar
+    triggers:
+      - modo relax
+      - a descansar
+      - modo descanso
+    commands:
+      - pon el volumen al 40%
+      - pon música

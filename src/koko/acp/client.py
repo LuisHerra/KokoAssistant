@@ -183,31 +183,23 @@ class ACPClient:
             except Exception as e:
                 logger.warning(f"Claude Sonnet complex agent failed: {e}")
 
-        # 2. Gemini 2.0 / 1.5 Flash — primary base layer
-        if not summary and self.gemini_api_key:
-            from openai import OpenAI
-            client = OpenAI(
-                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-                api_key=self.gemini_api_key
-            )
-            for g_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest"):
-                try:
-                    resp = client.chat.completions.create(
-                        model=g_model,
-                        messages=[
-                            {"role": "system", "content": agent_system},
-                            {"role": "user", "content": combined_prompt}
-                        ],
-                        max_tokens=250,
-                        timeout=10,
-                    )
-                    summary = resp.choices[0].message.content.strip()
-                    if summary:
-                        break
-                except Exception as e:
-                    logger.warning(f"Gemini Agent ({g_model}) execution failed: {e}")
+        # 2. Claude Haiku 4.5
+        if not summary and self.anthropic_api_key and self.anthropic_api_key.startswith("sk-ant-"):
+            try:
+                import anthropic
+                client = anthropic.Anthropic(api_key=self.anthropic_api_key)
+                resp = client.messages.create(
+                    model="claude-haiku-4-5-20251001",
+                    max_tokens=250,
+                    system=agent_system,
+                    messages=[{"role": "user", "content": combined_prompt}],
+                    timeout=5.0,
+                )
+                summary = resp.content[0].text.strip()
+            except Exception as e:
+                logger.warning(f"Claude Haiku agent failed: {e}")
 
-        # 3. Groq Llama 3.3 — fallback
+        # 3. Groq — fallback
         if not summary and self.groq_api_key and self.groq_api_key.startswith("gsk_"):
             try:
                 from openai import OpenAI
@@ -216,31 +208,38 @@ class ACPClient:
                     api_key=self.groq_api_key
                 )
                 resp = client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
+                    model="openai/gpt-oss-20b",
                     messages=[
                         {"role": "system", "content": agent_system},
                         {"role": "user", "content": combined_prompt}
                     ],
-                    max_tokens=250
+                    max_tokens=250,
+                    timeout=4.0,
                 )
                 summary = resp.choices[0].message.content.strip()
             except Exception as e:
                 logger.warning(f"Groq Agent execution failed: {e}")
 
-        # 4. Claude Haiku — last resort for non-complex tasks
-        if not summary and self.anthropic_api_key and self.anthropic_api_key.startswith("sk-ant-") and not is_complex:
+        # 4. Gemini 3.5 Flash Lite
+        if not summary and self.gemini_api_key:
             try:
-                import anthropic
-                client = anthropic.Anthropic(api_key=self.anthropic_api_key)
-                resp = client.messages.create(
-                    model="claude-haiku-4-5-20251001",
-                    max_tokens=250,
-                    system=agent_system,
-                    messages=[{"role": "user", "content": combined_prompt}]
+                from openai import OpenAI
+                client = OpenAI(
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                    api_key=self.gemini_api_key
                 )
-                summary = resp.content[0].text.strip()
+                resp = client.chat.completions.create(
+                    model="gemini-3.5-flash-lite",
+                    messages=[
+                        {"role": "system", "content": agent_system},
+                        {"role": "user", "content": combined_prompt}
+                    ],
+                    max_tokens=250,
+                    timeout=4.0,
+                )
+                summary = resp.choices[0].message.content.strip()
             except Exception as e:
-                logger.warning(f"Claude Haiku last-resort failed: {e}")
+                logger.warning(f"Gemini Agent execution failed: {e}")
 
         if not summary:
             summary = f"Agente: Inspección realizada para '{req.prompt}'. {system_ctx}"

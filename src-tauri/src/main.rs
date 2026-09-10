@@ -129,6 +129,13 @@ fn spawn_daemon() -> Option<Child> {
         .current_dir(&project_root)
         .env("PYTHONPATH", src_dir.to_str().unwrap_or("src"));
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // 0x08000000 = CREATE_NO_WINDOW (runs Python completely hidden without console window)
+        cmd.creation_flags(0x08000000);
+    }
+
     // Tell python-dotenv exactly where to find the .env file
     if env_path.exists() {
         cmd.env("KOKO_ENV_PATH", env_path.to_str().unwrap_or(""));
@@ -177,6 +184,111 @@ fn show_file_transfer_toast(app: tauri::AppHandle, transfer: serde_json::Value) 
     }
 }
 
+/// Clear the stored WebView2 permission decisions for this app so that the
+/// microphone (or camera) prompt appears again on next launch.
+///
+/// WebView2 stores per-origin permission grants/denials in the `Preferences`
+/// JSON file inside the EBWebView user data directory.  Deleting (or zeroing
+/// out) that file forces WebView2 to re-prompt the user instead of silently
+/// denying access.
+///
+/// Returns `true` if the file was found and removed, `false` otherwise.
+#[tauri::command]
+fn reset_mic_permissions(app: tauri::AppHandle) -> bool {
+    // Resolve the path: %LOCALAPPDATA%/<bundle-id>/EBWebView/Default/Preferences
+    // Tauri stores WebView2 data alongside the app's local data directory.
+    let identifier = app.config().identifier.clone();
+    let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    if local_app_data.is_empty() {
+        eprintln!("[KokoTauri] LOCALAPPDATA not set, cannot reset permissions.");
+        return false;
+    }
+
+    let prefs_path = std::path::PathBuf::from(&local_app_data)
+        .join(&identifier)
+        .join("EBWebView")
+        .join("Default")
+        .join("Preferences");
+
+    if prefs_path.exists() {
+        match std::fs::remove_file(&prefs_path) {
+            Ok(_) => {
+                println!("[KokoTauri] Removed WebView2 Preferences → mic permission reset.");
+                true
+            }
+            Err(e) => {
+                eprintln!("[KokoTauri] Failed to remove Preferences: {e}");
+                false
+            }
+        }
+    } else {
+        println!(
+            "[KokoTauri] Preferences not found at {}, nothing to reset.",
+            prefs_path.display()
+        );
+        false
+    }
+}
+
+fn kill_child_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+        cmd.creation_flags(0x08000000);
+        let _ = cmd.output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[tauri::command]
+fn register_toggle_hotkey(app: tauri::AppHandle, hotkey: String) -> bool {
+    use std::str::FromStr;
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+    if let Ok(shortcut) = Shortcut::from_str(&hotkey) {
+        let app_handle = app.clone();
+        let res = app.global_shortcut().on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                if let Some(main_win) = app_handle.get_webview_window("main") {
+                    let is_vis = main_win.is_visible().unwrap_or(false);
+                    if is_vis {
+                        let _ = main_win.emit("quick-window-close-requested", ());
+                        let win_clone = main_win.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(300));
+                            let _ = win_clone.hide();
+                        });
+                    } else {
+                        if let Ok(Some(monitor)) = main_win.current_monitor() {
+                            let screen_size = monitor.size();
+                            let screen_pos = monitor.position();
+                            let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(820, 580));
+                            let x = screen_pos.x + ((screen_size.width as i32 - win_size.width as i32) / 2);
+                            let y = screen_pos.y + screen_size.height as i32 - win_size.height as i32;
+                            let _ = main_win.set_position(tauri::PhysicalPosition::new(x, y));
+                        }
+                        let _ = main_win.show();
+                        let _ = main_win.set_focus();
+                        let _ = main_win.emit("quick-window-shown", ());
+                    }
+                }
+            }
+        });
+        res.is_ok()
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+fn exit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 fn main() {
     // Auto-start daemon if not already running
     let daemon: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -187,9 +299,10 @@ fn main() {
     }
 
     let daemon_cleanup = Arc::clone(&daemon);
+    let daemon_exit = Arc::clone(&daemon);
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![show_file_transfer_toast])
+        .invoke_handler(tauri::generate_handler![show_file_transfer_toast, reset_mic_permissions, register_toggle_hotkey, exit_app])
         .setup(|app| {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_shadow(false);
@@ -237,7 +350,7 @@ fn main() {
                             if let Ok(Some(monitor)) = main_win.current_monitor() {
                                 let screen_size = monitor.size();
                                 let screen_pos = monitor.position();
-                                let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(780, 520));
+                                let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(820, 580));
                                 let x = screen_pos.x + ((screen_size.width as i32 - win_size.width as i32) / 2);
                                 let y = screen_pos.y + screen_size.height as i32 - win_size.height as i32;
                                 let _ = main_win.set_position(tauri::PhysicalPosition::new(x, y));
@@ -249,19 +362,57 @@ fn main() {
                     }
                 }
             });
+
+            // Register global shortcut: Ctrl+Shift+X to stop voice / TTS immediately
+            let stop_shortcut_x = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyX);
+            let app_handle_stop = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(stop_shortcut_x, move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    if let Some(main_win) = app_handle_stop.get_webview_window("main") {
+                        let _ = main_win.emit("stop-speech", ());
+                    }
+                }
+            });
+
+            // Register global shortcut: Ctrl+Alt+S to stop voice / TTS immediately
+            let stop_shortcut_s = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyS);
+            let app_handle_stop2 = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(stop_shortcut_s, move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    if let Some(main_win) = app_handle_stop2.get_webview_window("main") {
+                        let _ = main_win.emit("stop-speech", ());
+                    }
+                }
+            });
+
             Ok(())
         })
-        .on_window_event(move |_window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                // Terminate daemon when the last window closes
-                if let Ok(mut guard) = daemon_cleanup.lock() {
+        .on_window_event(move |window, event| {
+            match event {
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                    if window.label() == "main" {
+                        if let Ok(mut guard) = daemon_cleanup.lock() {
+                            if let Some(ref mut child) = *guard {
+                                kill_child_tree(child);
+                                println!("[KokoTauri] Daemon and child processes terminated on main window close.");
+                            }
+                        }
+                        std::process::exit(0);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(move |_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(mut guard) = daemon_exit.lock() {
                     if let Some(ref mut child) = *guard {
-                        let _ = child.kill();
-                        println!("[KokoTauri] Daemon terminated on window close.");
+                        kill_child_tree(child);
+                        println!("[KokoTauri] Daemon terminated on app exit.");
                     }
                 }
             }
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        });
 }

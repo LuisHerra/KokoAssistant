@@ -14,13 +14,16 @@ export const InputCapsule: React.FC<InputCapsuleProps> = ({
 }) => {
   const [inputMode, setInputMode] = useState<'voice' | 'keyboard'>('voice');
   const [text, setText] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
     onSubmit(text.trim());
     setText('');
+    if (inputRef.current) {
+      inputRef.current.style.height = 'auto';
+    }
   };
 
   const toggleMode = () => {
@@ -52,18 +55,28 @@ export const InputCapsule: React.FC<InputCapsuleProps> = ({
           gap: '0.75rem',
           backgroundColor: 'var(--bg-elevated)',
           border: '1px solid var(--border)',
-          borderRadius: '9999px',
+          borderRadius: '24px',
           padding: '0.6rem 1.2rem',
           boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4)',
           backdropFilter: 'blur(12px)',
           transition: 'all 0.3s ease',
         }}
       >
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
+          rows={1}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            e.target.style.height = 'auto';
+            e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSubmit(e);
+            }
+          }}
           placeholder={
             inputMode === 'voice'
               ? isListening
@@ -79,6 +92,12 @@ export const InputCapsule: React.FC<InputCapsuleProps> = ({
             color: 'var(--fg)',
             fontSize: '0.95rem',
             letterSpacing: '0.01em',
+            resize: 'none',
+            minHeight: '22px',
+            maxHeight: '160px',
+            lineHeight: '1.45',
+            padding: '2px 0',
+            fontFamily: 'inherit',
           }}
         />
 

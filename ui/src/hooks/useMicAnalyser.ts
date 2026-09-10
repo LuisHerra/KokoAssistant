@@ -54,6 +54,26 @@ class PcmCapture extends AudioWorkletProcessor {
 registerProcessor('pcm-capture', PcmCapture);
 `;
 
+const BCP47_LANG_MAP: Record<string, string> = {
+  es: 'es-ES', en: 'en-US', fr: 'fr-FR', de: 'de-DE', it: 'it-IT', pt: 'pt-PT',
+  ca: 'ca-ES', gl: 'gl-ES', eu: 'eu-ES', zh: 'zh-CN', ja: 'ja-JP', ko: 'ko-KR',
+  ru: 'ru-RU', ar: 'ar-SA', hi: 'hi-IN', nl: 'nl-NL', pl: 'pl-PL', sv: 'sv-SE',
+  tr: 'tr-TR', uk: 'uk-UA', el: 'el-GR', he: 'he-IL', ro: 'ro-RO', cs: 'cs-CZ',
+  hu: 'hu-HU', da: 'da-DK', fi: 'fi-FI', no: 'nb-NO', id: 'id-ID', vi: 'vi-VN',
+  th: 'th-TH'
+};
+
+function getActiveLanguage(): string {
+  return localStorage.getItem('koko_stt_language') || 'es';
+}
+
+function getBrowserLanguageTag(langCode: string): string {
+  if (!langCode || langCode === 'auto') {
+    return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'es-ES';
+  }
+  return BCP47_LANG_MAP[langCode.toLowerCase()] || langCode;
+}
+
 export function useMicAnalyser(
   active: boolean,
   onSpeechResult?: (text: string) => void,
@@ -63,6 +83,11 @@ export function useMicAnalyser(
   const [hasSpoken, setHasSpoken] = useState(false);
   const [transcript, setTranscript] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+
+  const onSpeechResultRef = useRef(onSpeechResult);
+  onSpeechResultRef.current = onSpeechResult;
+  const onSilenceTimeoutRef = useRef(onSilenceTimeout);
+  onSilenceTimeoutRef.current = onSilenceTimeout;
 
   const volumeRef = useRef<number>(0);
   const [volume, setVolume] = useState<number>(0);
@@ -104,7 +129,8 @@ export function useMicAnalyser(
         const recognition = new SpeechRecognition();
         recognition.continuous = true;
         recognition.interimResults = true;
-        recognition.lang = 'es-ES';
+        const currentLang = getActiveLanguage();
+        recognition.lang = getBrowserLanguageTag(currentLang);
         recognition.maxAlternatives = 1;
 
         recognition.onresult = (event: any) => {
@@ -125,24 +151,21 @@ export function useMicAnalyser(
 
             if (isFinal && trimmed !== lastFinalTranscriptRef.current) {
               lastFinalTranscriptRef.current = trimmed;
-              if (onSpeechResult) onSpeechResult(trimmed);
+              onSpeechResultRef.current?.(trimmed);
             }
           }
         };
 
         recognition.onerror = (e: any) => {
-          // 'not-allowed' → microphone permission denied
-          if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-            console.warn('[STT] Microphone permission denied:', e.error);
-            if (isMounted) setError('Permiso de micrófono denegado. Actívalo en la configuración de Windows.');
-          } else {
-            console.warn('[STT] SpeechRecognition error:', e.error);
-          }
+          // In WebView2 / embedded browsers, SpeechRecognition fails with 'service-not-allowed'
+          // or 'network' because Google speech backend is not connected.
+          // Do NOT trigger a fatal mic error here — fallback to backend STT instead.
+          console.warn('[STT] Web Speech recognition unavailable, using backend STT fallback:', e?.error);
         };
 
         recognition.onend = () => {
-          // Auto-restart if still active (WebView2 may stop it mid-session)
-          if (isMounted && active) {
+          // Auto-restart only if Web Speech was actually working and active
+          if (isMounted && active && recognitionRef.current) {
             try { recognition.start(); } catch { /* ignore */ }
           }
         };
@@ -150,20 +173,23 @@ export function useMicAnalyser(
         recognition.start();
         recognitionRef.current = recognition;
       } catch (err) {
-        console.warn('[STT] SpeechRecognition init failed:', err);
+        console.warn('[STT] SpeechRecognition init not supported, using backend STT fallback:', err);
       }
     }
 
     // ── 2. Web Audio Analyser + PCM capture for backend STT fallback ──────
     async function initMic() {
       try {
-        // Request microphone access — this is the permission prompt in WebView2
+        if (!navigator?.mediaDevices?.getUserMedia) {
+          throw new Error('navigator.mediaDevices.getUserMedia no está disponible en este entorno.');
+        }
+
+        // Request microphone access using standard hardware audio constraints
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            sampleRate: 16000,
           },
         });
 
@@ -176,7 +202,10 @@ export function useMicAnalyser(
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const audioCtx = new AudioCtx({ sampleRate: 16000 });
+        const audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
         audioCtxRef.current = audioCtx;
 
         const source = audioCtx.createMediaStreamSource(stream);
@@ -186,47 +215,57 @@ export function useMicAnalyser(
         source.connect(analyser);
         analyserRef.current = analyser;
 
-        // ── PCM capture: try AudioWorklet first, fall back to ScriptProcessor
+        // Zero-gain node to keep graph alive without playing mic to speakers
+        const muteNode = audioCtx.createGain();
+        muteNode.gain.value = 0;
+        muteNode.connect(audioCtx.destination);
+
+        // ── PCM capture: ScriptProcessor + AudioWorklet fallback ──
         pcmChunksRef.current = [];
         let pcmNodeConnected = false;
 
         try {
-          const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
-          const workletUrl = URL.createObjectURL(blob);
-          await audioCtx.audioWorklet.addModule(workletUrl);
-          URL.revokeObjectURL(workletUrl);
-
-          const workletNode = new AudioWorkletNode(audioCtx, 'pcm-capture');
-          workletNode.port.onmessage = (ev) => {
+          // @ts-ignore — ScriptProcessor is synchronous and highly reliable across all WebView2 versions
+          const scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+          scriptNode.onaudioprocess = (e: AudioProcessingEvent) => {
             if (!isTranscribingRef.current) {
-              pcmChunksRef.current.push(new Float32Array(ev.data));
+              const input = e.inputBuffer.getChannelData(0);
+              pcmChunksRef.current.push(new Float32Array(input));
+              // Keep maximum ~0.6s of pre-roll before speech starts to avoid leading dead silence
+              if (!speechDetectedRef.current && pcmChunksRef.current.length > 8) {
+                pcmChunksRef.current.shift();
+              }
             }
           };
-          source.connect(workletNode);
-          workletNode.connect(audioCtx.destination);
+          source.connect(scriptNode);
+          scriptNode.connect(muteNode);
           pcmNodeConnected = true;
-          console.log('[MicAnalyser] AudioWorklet PCM capture active.');
-        } catch (workletErr) {
-          console.warn('[MicAnalyser] AudioWorklet unavailable, using ScriptProcessor fallback:', workletErr);
+          console.log('[MicAnalyser] ScriptProcessor PCM capture active.');
+        } catch (spErr) {
+          console.warn('[MicAnalyser] ScriptProcessor failed, attempting AudioWorklet:', spErr);
         }
 
-        // ScriptProcessor fallback (deprecated but still works in older WebView2)
         if (!pcmNodeConnected) {
           try {
-            // @ts-ignore — deprecated API used only as fallback
-            const scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
-            scriptNode.onaudioprocess = (e: AudioProcessingEvent) => {
+            const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+            const workletUrl = URL.createObjectURL(blob);
+            await audioCtx.audioWorklet.addModule(workletUrl);
+
+            const workletNode = new AudioWorkletNode(audioCtx, 'pcm-capture');
+            workletNode.port.onmessage = (ev) => {
               if (!isTranscribingRef.current) {
-                const input = e.inputBuffer.getChannelData(0);
-                pcmChunksRef.current.push(new Float32Array(input));
+                pcmChunksRef.current.push(new Float32Array(ev.data));
+                if (!speechDetectedRef.current && pcmChunksRef.current.length > 8) {
+                  pcmChunksRef.current.shift();
+                }
               }
             };
-            source.connect(scriptNode);
-            scriptNode.connect(audioCtx.destination);
+            source.connect(workletNode);
+            workletNode.connect(muteNode);
             pcmNodeConnected = true;
-            console.log('[MicAnalyser] ScriptProcessor PCM capture active (fallback).');
-          } catch (spErr) {
-            console.warn('[MicAnalyser] ScriptProcessor also unavailable:', spErr);
+            console.log('[MicAnalyser] AudioWorklet PCM capture active.');
+          } catch (workletErr) {
+            console.warn('[MicAnalyser] AudioWorklet also unavailable:', workletErr);
           }
         }
 
@@ -249,15 +288,30 @@ export function useMicAnalyser(
             for (const chunk of pcmChunksRef.current) { merged.set(chunk, off); off += chunk.length; }
             pcmChunksRef.current = [];
 
-            // At least 0.3 s of audio to avoid noise pings
-            if (merged.length > audioCtx.sampleRate * 0.3) {
+            // At least 0.25 s of audio to avoid noise pings
+            if (merged.length > audioCtx.sampleRate * 0.25) {
               setTranscript('Procesando voz...');
+
+              // Digital gain auto-boost if microphone input is quiet
+              let maxAmp = 0;
+              for (let i = 0; i < merged.length; i++) {
+                const a = Math.abs(merged[i]);
+                if (a > maxAmp) maxAmp = a;
+              }
+              if (maxAmp > 0.003 && maxAmp < 0.7) {
+                const boost = Math.min(5.0, 0.75 / maxAmp);
+                for (let i = 0; i < merged.length; i++) {
+                  merged[i] = merged[i] * boost;
+                }
+              }
+
               const wavBlob = encodeWav(merged, audioCtx.sampleRate);
-              const text = await KokoApiService.transcribeAudio(wavBlob);
+              const currentLang = getActiveLanguage();
+              const text = await KokoApiService.transcribeAudio(wavBlob, currentLang);
               if (text && text.trim()) {
                 setTranscript(text);
                 lastFinalTranscriptRef.current = text;
-                if (onSpeechResult) onSpeechResult(text);
+                onSpeechResultRef.current?.(text);
               } else {
                 setTranscript('No se pudo entender la voz.');
               }
@@ -284,21 +338,16 @@ export function useMicAnalyser(
 
           const now = performance.now();
 
-          // VAD threshold (desktop microphones)
-          if (smoothed > 0.025) {
+          // VAD threshold (optimized for desktop microphones)
+          if (smoothed > 0.012) {
             speechDetectedRef.current = true;
             setHasSpoken(true);
             silenceStartRef.current = null;
           } else if (speechDetectedRef.current) {
             if (silenceStartRef.current === null) {
               silenceStartRef.current = now;
-            } else if (now - silenceStartRef.current > 1000) {
-              if (lastFinalTranscriptRef.current && onSpeechResult) {
-                onSpeechResult(lastFinalTranscriptRef.current);
-              } else {
-                // Fallback: send PCM to backend (Groq Whisper / Google STT)
-                triggerBackendStt();
-              }
+            } else if (now - silenceStartRef.current > 750) {
+              triggerBackendStt();
               silenceStartRef.current = null;
               speechDetectedRef.current = false;
             }
@@ -356,7 +405,7 @@ export function useMicAnalyser(
       isMounted = false;
       cleanup();
     };
-  }, [active, onSpeechResult, onSilenceTimeout]);
+  }, [active]);
 
   return { volume, isListening, hasSpoken, transcript, error };
 }

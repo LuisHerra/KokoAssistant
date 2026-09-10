@@ -1,6 +1,7 @@
 import enum
 import logging
 import sys
+import threading
 import time
 from typing import Callable, Optional, Set
 
@@ -39,7 +40,10 @@ class GameDetector:
         )
         self.on_mode_change = on_mode_change
         self.current_mode: AssistantMode = AssistantMode.QUALITY
+        self.manual_override: Optional[AssistantMode] = None
         self._win32_available = False
+        self._auto_detect_thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
 
         if sys.platform == "win32":
             try:
@@ -49,6 +53,47 @@ class GameDetector:
                 self._win32_available = True
             except ImportError:
                 logger.warning("pywin32 or psutil not available. Game detection will fallback.")
+
+    def start_auto_detect(self, interval: float = 2.0) -> None:
+        """
+        Starts a background daemon thread that calls check_mode() every `interval`
+        seconds, firing on_mode_change callbacks automatically when a game is detected.
+        Safe to call multiple times — won't start a second thread if one is running.
+        """
+        if self._auto_detect_thread and self._auto_detect_thread.is_alive():
+            return
+        if not self._win32_available:
+            logger.warning("[GameDetector] Auto-detect skipped: pywin32/psutil not available.")
+            return
+
+        self._stop_event.clear()
+
+        def _poll_loop():
+            logger.info(f"[GameDetector] Auto-detect started (interval={interval}s).")
+            while not self._stop_event.wait(timeout=interval):
+                try:
+                    self.check_mode()
+                except Exception as e:
+                    logger.debug(f"[GameDetector] Poll error: {e}")
+            logger.info("[GameDetector] Auto-detect stopped.")
+
+        self._auto_detect_thread = threading.Thread(
+            target=_poll_loop, name="GameDetector-AutoDetect", daemon=True
+        )
+        self._auto_detect_thread.start()
+
+    def stop_auto_detect(self) -> None:
+        """Signals the auto-detect thread to stop."""
+        self._stop_event.set()
+
+    def set_manual_mode(self, mode: Optional[AssistantMode]):
+        """Sets a manual override for the mode, or None to resume auto-detection."""
+        self.manual_override = mode
+        if mode is not None and mode != self.current_mode:
+            logger.info(f"Manual mode override set: {mode}")
+            self.current_mode = mode
+            if self.on_mode_change:
+                self.on_mode_change(mode)
 
     def get_foreground_process_name(self) -> Optional[str]:
         """
@@ -80,6 +125,9 @@ class GameDetector:
         """
         Evaluates current system state and returns the appropriate mode.
         """
+        if self.manual_override is not None:
+            return self.manual_override
+
         fg_process = self.get_foreground_process_name()
         if fg_process and fg_process.lower() in self.game_executables:
             new_mode = AssistantMode.GAMING

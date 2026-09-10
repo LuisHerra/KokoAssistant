@@ -1,29 +1,18 @@
 """
 koko.tools.timer_tool
 =====================
-CRUD timer and alarm manager for KokoAssistant.
+CRUD timer, alarm, and recurring reminder manager for KokoAssistant.
 
 Features
 --------
 - Timers  : countdown (e.g. "5 minutes")
 - Alarms  : absolute time (e.g. "at 08:00")
+- Repeat  : recurring alarms/timers ("none", "daily", "weekdays", "interval")
+- Context : descriptive labels ("tomar agua", "reunión de equipo")
 - CRUD    : create, list, cancel, cancel_all
 - Persist : ~/.koko/timers.json survives app restarts
 - Notify  : calls speak_fn callback when a timer fires (TTS)
-- Daemon  : background thread checks every second
-
-Public API
-----------
-TimerTool(speak_fn=None) — pass the orchestrator's speak() as callback
-execute(params)           — intent dispatch
-
-params examples
----------------
-create timer : {"action": "create", "type": "timer", "seconds": 300}
-create alarm : {"action": "create", "type": "alarm", "raw_time": "08:00"}
-list         : {"action": "list"}
-cancel       : {"action": "cancel", "timer_id": 1}
-cancel_all   : {"action": "cancel_all"}
+- Daemon  : background thread checks every second & automatically reschedules recurring timers
 """
 
 import json
@@ -90,7 +79,6 @@ def _parse_alarm_time(raw: str) -> Optional[float]:
     else:
         hour, minute = int(m.group(1)), int(m.group(2))
 
-    # m-1 Fix: detectar PM / tarde / noche para ajustar hora
     is_pm = any(w in raw for w in ["pm", "tarde", "noche", "p.m"])
     is_am = any(w in raw for w in ["am", "mañana", "madrugada", "a.m"])
     if is_pm and hour < 12:
@@ -103,6 +91,33 @@ def _parse_alarm_time(raw: str) -> Optional[float]:
     if target <= now:
         target += timedelta(days=1)
     return target.timestamp()
+
+
+def _compute_next_fire_at(fire_at: float, repeat: str, interval_seconds: int = 0) -> float:
+    """Computes the next timestamp for a recurring timer/alarm."""
+    dt = datetime.fromtimestamp(fire_at)
+    now = datetime.now()
+
+    if repeat == "daily":
+        next_dt = dt + timedelta(days=1)
+        while next_dt <= now:
+            next_dt += timedelta(days=1)
+        return next_dt.timestamp()
+
+    elif repeat == "weekdays":
+        # Monday=0, Tuesday=1, ... Friday=4, Saturday=5, Sunday=6
+        next_dt = dt + timedelta(days=1)
+        while next_dt <= now or next_dt.weekday() >= 5:
+            next_dt += timedelta(days=1)
+        return next_dt.timestamp()
+
+    elif repeat == "interval" and interval_seconds > 0:
+        next_ts = fire_at + interval_seconds
+        while next_ts <= _now_ts():
+            next_ts += interval_seconds
+        return next_ts
+
+    return fire_at + 86400.0
 
 
 def _format_remaining(fire_at: float) -> str:
@@ -137,16 +152,41 @@ class _TimerDaemon(threading.Thread):
                 if t.get("fired") or t.get("cancelled"):
                     continue
                 if _now_ts() >= t["fire_at"]:
-                    t["fired"] = True
-                    changed = True
                     label = t.get("label", f"Temporizador #{t['id']}")
-                    self._notify(label)
+                    repeat = t.get("repeat", "none")
+                    self._notify(label, repeat)
+
+                    if repeat in ("daily", "weekdays", "interval"):
+                        # Automatically reschedule
+                        int_sec = t.get("interval_seconds", 0)
+                        t["fire_at"] = _compute_next_fire_at(t["fire_at"], repeat, int_sec)
+                        t["last_fired_at"] = _now_ts()
+                        t["fired"] = False
+                        logger.info(f"[Timer] Rescheduled recurring #{t['id']} to next fire_at={t['fire_at']}")
+                    else:
+                        t["fired"] = True
+                    changed = True
+
             if changed:
                 _save_timers(timers)
 
-    def _notify(self, label: str):
-        msg = f"[Timer] {label} completado."
+    def _notify(self, label: str, repeat: str = "none"):
+        if repeat == "daily":
+            msg = f"[Alarma Diaria] {label}."
+        elif repeat == "weekdays":
+            msg = f"[Alarma Laboral] {label}."
+        elif repeat == "interval":
+            msg = f"[Recordatorio Periódico] {label}."
+        else:
+            msg = f"[Aviso] {label}."
+
         logger.info(msg)
+        try:
+            from koko.utils.notifications import show_toast
+            show_toast(title="Alarma / Recordatorio Koko", message=label)
+        except Exception as toast_e:
+            logger.debug(f"Toast notification failed: {toast_e}")
+
         if self.speak_fn:
             try:
                 self.speak_fn(msg)
@@ -168,12 +208,12 @@ def _ensure_daemon(speak_fn=None):
 # ── Tool ───────────────────────────────────────────────────────────────────────
 class TimerTool(BaseTool):
     """
-    CRUD timer and alarm manager.
+    CRUD timer, alarm, and recurring reminder manager.
     Intent name: 'timer_alarm'
     """
 
     name = "timer_alarm"
-    description = "Create, list, and cancel timers and alarms. Notifies via TTS when they fire."
+    description = "Create, list, and cancel timers, alarms, and recurring reminders with custom labels."
 
     def __init__(self, speak_fn: Optional[Callable[[str], None]] = None):
         self.speak_fn = speak_fn
@@ -196,7 +236,8 @@ class TimerTool(BaseTool):
 
     def _create(self, params: Dict, lang: str) -> ToolResult:
         timer_type = params.get("type", "timer")
-        label = params.get("label", "")
+        label = params.get("label", "").strip()
+        repeat = params.get("repeat", "none").lower()
 
         with _lock:
             timers = _load_timers()
@@ -207,36 +248,78 @@ class TimerTool(BaseTool):
                 if not fire_at:
                     return ToolResult(success=False, result_text=f"No pude entender la hora '{raw_time}'.")
                 alarm_dt = datetime.fromtimestamp(fire_at).strftime("%H:%M")
-                label = label or f"Alarma a las {alarm_dt}"
+                if not label:
+                    if repeat == "daily":
+                        label = f"Alarma diaria a las {alarm_dt}"
+                    elif repeat == "weekdays":
+                        label = f"Alarma de lunes a viernes a las {alarm_dt}"
+                    else:
+                        label = f"Alarma a las {alarm_dt}"
+                interval_seconds = 0
             else:
                 seconds = int(params.get("seconds", 0))
                 raw_time = params.get("raw_time", "")
                 if not seconds and raw_time:
-                    # Try to parse "5 minutos", "30 segundos"
+                    m_hrs = re.search(r"(\d+)\s*(?:hora|h)", raw_time)
                     m = re.search(r"(\d+)\s*min", raw_time)
                     s = re.search(r"(\d+)\s*seg", raw_time)
-                    seconds = (int(m.group(1)) * 60 if m else 0) + (int(s.group(1)) if s else 0)
+                    seconds = (
+                        (int(m_hrs.group(1)) * 3600 if m_hrs else 0)
+                        + (int(m.group(1)) * 60 if m else 0)
+                        + (int(s.group(1)) if s else 0)
+                    )
                 if not seconds:
                     return ToolResult(success=False, result_text="No pude determinar la duración del temporizador.")
                 fire_at = _now_ts() + seconds
+                interval_seconds = seconds
                 mins, secs = divmod(seconds, 60)
-                label = label or (f"Temporizador {mins}m {secs}s" if mins else f"Temporizador {secs}s")
+                hrs, mins = divmod(mins, 60)
+                dur_str = f"{hrs}h {mins}m" if hrs else (f"{mins}m {secs}s" if mins else f"{secs}s")
+                if not label:
+                    if repeat == "interval":
+                        label = f"Recordatorio recurrente cada {dur_str}"
+                    else:
+                        label = f"Temporizador de {dur_str}"
 
             tid = _next_id(timers)
-            entry = {"id": tid, "type": timer_type, "fire_at": fire_at, "label": label,
-                     "fired": False, "cancelled": False, "created_at": _now_ts()}
+            entry = {
+                "id": tid,
+                "type": timer_type,
+                "fire_at": fire_at,
+                "repeat": repeat,
+                "interval_seconds": interval_seconds,
+                "label": label,
+                "fired": False,
+                "cancelled": False,
+                "created_at": _now_ts(),
+            }
             timers.append(entry)
             _save_timers(timers)
 
+        # Format spoken response
+        rep_suffix = ""
+        if repeat == "daily":
+            rep_suffix = " (repetir todos los días)" if lang != "en" else " (repeats daily)"
+        elif repeat == "weekdays":
+            rep_suffix = " (de lunes a viernes)" if lang != "en" else " (Monday to Friday)"
+        elif repeat == "interval":
+            rep_suffix = " (recurrente)" if lang != "en" else " (recurring interval)"
+
         if timer_type == "alarm":
-            msg = (f"Alarma #{tid} programada: {label}." if lang != "en"
-                   else f"Alarm #{tid} set: {label}.")
+            msg = (
+                f"Alarma #{tid} programada: {label}{rep_suffix}."
+                if lang != "en" else
+                f"Alarm #{tid} scheduled: {label}{rep_suffix}."
+            )
         else:
             remaining = _format_remaining(fire_at)
-            msg = (f"Temporizador #{tid} iniciado: {label} ({remaining})." if lang != "en"
-                   else f"Timer #{tid} started: {label} ({remaining}).")
+            msg = (
+                f"Temporizador #{tid} iniciado: {label} (faltan {remaining}){rep_suffix}."
+                if lang != "en" else
+                f"Timer #{tid} started: {label} ({remaining} remaining){rep_suffix}."
+            )
 
-        return ToolResult(success=True, result_text=msg, data={"timer_id": tid})
+        return ToolResult(success=True, result_text=msg, data={"timer_id": tid, "repeat": repeat, "label": label})
 
     def _list(self, lang: str) -> ToolResult:
         with _lock:
@@ -250,7 +333,16 @@ class TimerTool(BaseTool):
         lines = []
         for t in active:
             remaining = _format_remaining(t["fire_at"])
-            lines.append(f"  #{t['id']} — {t['label']} (faltan {remaining})")
+            repeat_tag = ""
+            rep = t.get("repeat", "none")
+            if rep == "daily":
+                repeat_tag = " [Diario]"
+            elif rep == "weekdays":
+                repeat_tag = " [Lunes a Viernes]"
+            elif rep == "interval":
+                repeat_tag = " [Recurrente]"
+
+            lines.append(f"  #{t['id']} — {t['label']}{repeat_tag} (faltan {remaining})")
 
         header = f"Tienes {len(active)} activo(s):" if lang != "en" else f"You have {len(active)} active:"
         return ToolResult(success=True, result_text=header + "\n" + "\n".join(lines))
@@ -270,11 +362,11 @@ class TimerTool(BaseTool):
 
         if found:
             if tid is not None:
-                msg = (f"Temporizador #{tid} cancelado." if lang != "en" else f"Timer #{tid} cancelled.")
+                msg = f"Temporizador #{tid} cancelado." if lang != "en" else f"Timer #{tid} cancelled."
             else:
-                msg = ("Último temporizador cancelado." if lang != "en" else "Last timer cancelled.")
+                msg = "Último temporizador cancelado." if lang != "en" else "Last timer cancelled."
         else:
-            msg = (f"No encontré el temporizador #{tid}." if lang != "en" else f"Timer #{tid} not found.")
+            msg = f"No encontré el temporizador #{tid}." if lang != "en" else f"Timer #{tid} not found."
         return ToolResult(success=found, result_text=msg)
 
     def _cancel_all(self, lang: str) -> ToolResult:
@@ -284,5 +376,5 @@ class TimerTool(BaseTool):
             for t in timers:
                 t["cancelled"] = True
             _save_timers(timers)
-        msg = (f"{n} temporizador(es) cancelado(s)." if lang != "en" else f"{n} timer(s) cancelled.")
+        msg = f"{n} temporizador(es) cancelado(s)." if lang != "en" else f"{n} timer(s) cancelled."
         return ToolResult(success=True, result_text=msg)

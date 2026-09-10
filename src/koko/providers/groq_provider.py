@@ -29,10 +29,13 @@ class GroqNLUProvider(BaseNLUProvider):
                 logger.warning(f"Could not initialize Groq client: {e}")
 
     def parse_intent(self, text: str) -> ParsedIntent:
+        from koko.nlu.intent_parser import IntentParser
+        fast_parsed = IntentParser().parse(text)
+        if fast_parsed.intent != IntentType.UNKNOWN and fast_parsed.confidence >= 0.85:
+            return fast_parsed
+
         if not self._client:
-            logger.info("Groq API key not set. Using fast pattern fallback.")
-            from koko.nlu.intent_parser import IntentParser
-            return IntentParser().parse(text)
+            return fast_parsed
 
         system_prompt = """
 You are KokoAssistant NLU Parser. Analyze user voice commands and output strictly valid JSON matching this schema:
@@ -46,7 +49,7 @@ You are KokoAssistant NLU Parser. Analyze user voice commands and output strictl
 
         try:
             response = self._client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-20b",
                 response_format={"type": "json_object"},
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -74,6 +77,13 @@ You are KokoAssistant NLU Parser. Analyze user voice commands and output strictl
             from koko.nlu.intent_parser import IntentParser
             return IntentParser().parse(text)
 
+    def parse_intent_list(self, text: str) -> list[ParsedIntent]:
+        from koko.nlu.intent_parser import IntentParser
+        fast_list = IntentParser().parse_intent_list(text)
+        if any(p.intent != IntentType.UNKNOWN and p.confidence >= 0.85 for p in fast_list):
+            return fast_list
+        return [self.parse_intent(text)]
+
 
 class GroqSTTProvider(BaseSTTProvider):
     """
@@ -100,25 +110,28 @@ class GroqSTTProvider(BaseSTTProvider):
         else:
             self.model = "whisper-large-v3-turbo"
 
-    def transcribe(self, wav_bytes: bytes) -> str:
+    def transcribe(self, wav_bytes: bytes, initial_prompt: str = "", language: Optional[str] = None, **extra_kwargs) -> str:
         if not self._client or not wav_bytes:
             logger.warning("Groq STT client not initialized or empty audio bytes.")
             return ""
 
         try:
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp.write(wav_bytes)
-                tmp_path = tmp.name
+            kwargs = {
+                "file": ("audio.wav", wav_bytes),
+                "model": self.model,
+                "response_format": "text",
+            }
+            # Auto language detection: If language is provided and not "auto", enforce it;
+            # otherwise omit it so Whisper dynamically detects the spoken language.
+            if language and language.lower() not in ("auto", "none"):
+                kwargs["language"] = language
 
-            with open(tmp_path, "rb") as file:
-                transcription = self._client.audio.transcriptions.create(
-                    file=(os.path.basename(tmp_path), file.read()),
-                    model=self.model,
-                    language="es",
-                    response_format="text"
-                )
+            # Passing initial_prompt guides Whisper towards expected vocabulary (e.g. wake words).
+            # This significantly improves recognition of short, isolated keywords like "koko" or "asistente".
+            if initial_prompt:
+                kwargs["prompt"] = initial_prompt
 
-            os.remove(tmp_path)
+            transcription = self._client.audio.transcriptions.create(**kwargs)
             result_text = str(transcription).strip()
             logger.info(f"Groq Whisper ({self.model}) Transcribed: '{result_text}'")
             return result_text

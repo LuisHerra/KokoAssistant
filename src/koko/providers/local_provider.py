@@ -10,14 +10,44 @@ logger = logging.getLogger(__name__)
 
 class LocalNLUProvider(BaseNLUProvider):
     """
-    Local/Hybrid NLU Provider using fast heuristic pattern matching engine
-    with Gemini/Groq BYOK fallback for general conversation.
+    Local/Hybrid NLU Provider using fast heuristic pattern matching engine or pure LLM classification in Ultra Mode
+    with Gemini/Groq/Claude BYOK.
     """
 
-    def __init__(self, groq_api_key: Optional[str] = None, gemini_api_key: Optional[str] = None):
+    def __init__(
+        self,
+        groq_api_key: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
+        anthropic_api_key: Optional[str] = None,
+        ultra_mode: bool = False,
+        auto_ultra: bool = True,
+        macro_manager: Optional[object] = None,
+        extension_manager: Optional[object] = None,
+    ):
         g_key = groq_api_key or os.getenv("GROQ_API_KEY")
         gem_key = gemini_api_key or os.getenv("GEMINI_API_KEY")
-        self._parser = IntentParser(groq_api_key=g_key, gemini_api_key=gem_key)
+        ant_key = anthropic_api_key or os.getenv("ANTHROPIC_API_KEY")
+        self._parser = IntentParser(
+            groq_api_key=g_key,
+            gemini_api_key=gem_key,
+            anthropic_api_key=ant_key,
+            ultra_mode=ultra_mode,
+            auto_ultra=auto_ultra,
+            macro_manager=macro_manager,
+            extension_manager=extension_manager,
+        )
+
+    def set_ultra_mode(self, enabled: bool):
+        self._parser.set_ultra_mode(enabled)
+
+    def set_auto_ultra(self, enabled: bool):
+        self._parser.set_auto_ultra(enabled)
+
+    def set_macro_manager(self, macro_manager):
+        self._parser.set_macro_manager(macro_manager)
+
+    def set_extension_manager(self, extension_manager):
+        self._parser.set_extension_manager(extension_manager)
 
     def parse_intent(self, text: str) -> ParsedIntent:
         return self._parser.parse(text)
@@ -81,7 +111,7 @@ class LocalSTTProvider(BaseSTTProvider):
                     self._whisper_model = False  # Mark as failed to avoid repeating load attempts
         return self._whisper_model if self._whisper_model is not False else None
 
-    def transcribe(self, pcm_data: bytes) -> str:
+    def transcribe(self, pcm_data: bytes, language: Optional[str] = None, initial_prompt: str = "", **extra_kwargs) -> str:
         if not pcm_data:
             return ""
 
@@ -93,16 +123,21 @@ class LocalSTTProvider(BaseSTTProvider):
                     tmp.write(pcm_data)
                     tmp_path = tmp.name
 
-                segments, _ = model.transcribe(tmp_path, beam_size=5, language="es")
+                stt_lang = None if (not language or language.lower() in ("auto", "none")) else language
+                transcribe_kwargs: dict = {"beam_size": 5, "language": stt_lang}
+                if initial_prompt:
+                    transcribe_kwargs["initial_prompt"] = initial_prompt
+                segments, info = model.transcribe(tmp_path, **transcribe_kwargs)
                 os.unlink(tmp_path)
                 result_text = " ".join(seg.text for seg in segments).strip()
-                logger.info(f"Local Whisper ({self.model_name}) Transcribed: '{result_text}'")
+                detected_info = f" (detected '{info.language}', prob={info.language_probability:.2f})" if hasattr(info, "language") else ""
+                logger.info(f"Local Whisper ({self.model_name}){detected_info} Transcribed: '{result_text}'")
                 return result_text
             except Exception as e:
                 logger.error(f"Error during local whisper transcription: {e}")
 
         if self._fallback_provider:
-            return self._fallback_provider.transcribe(pcm_data)
+            return self._fallback_provider.transcribe(pcm_data, language=language, initial_prompt=initial_prompt, **extra_kwargs)
 
         return ""
 

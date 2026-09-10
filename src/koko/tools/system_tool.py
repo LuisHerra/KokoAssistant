@@ -30,20 +30,43 @@ IGNORED_DIRS = {
 
 
 def normalize_str(s: str) -> str:
-    """Strip accents, lowercase, and clean whitespace for case-insensitive matching."""
+    """Strip accents, lowercase, and clean whitespace/punctuation for case-insensitive matching."""
     if not s:
         return ""
     nfkd = unicodedata.normalize('NFKD', s)
     no_accents = "".join([c for c in nfkd if not unicodedata.combining(c)])
-    clean = re.sub(r'[\s\-_,]+', ' ', no_accents)
+    clean = re.sub(r'[\s\-_,;:\.!?]+', ' ', no_accents)
     return clean.lower().strip()
 
 
 def get_user_search_directories() -> List[str]:
     """Return prioritized list of user directories to search."""
+    dev_roots: List[str] = []
+
+    # 1. Parent of current working directory / repo
+    try:
+        cur_file_dir = os.path.abspath(os.path.dirname(__file__))
+        repo_parent = os.path.abspath(os.path.join(cur_file_dir, "..", "..", "..", ".."))
+        if os.path.exists(repo_parent) and os.path.isdir(repo_parent):
+            dev_roots.append(repo_parent)
+    except Exception:
+        pass
+
+    # 2. Check common development locations across Windows drives (D:, C:, E:, etc.)
+    drives = ["D:\\", "C:\\", "E:\\", "F:\\"]
+    sub_dev_folders = ["Github", "GitHub", "Repos", "repos", "Projects", "projects", "Proyectos", "proyectos", "Workspace", "workspace", "Dev", "dev"]
+    for drv in drives:
+        if os.path.exists(drv):
+            for sub in sub_dev_folders:
+                p = os.path.join(drv, sub)
+                if os.path.exists(p) and os.path.isdir(p):
+                    dev_roots.append(p)
+
     dirs = [
+        *dev_roots,
         GITHUB_DIR,
         os.path.join(USER_HOME, "GitHub"),
+        os.path.join(USER_HOME, "Documents", "GitHub"),
         os.path.join(USER_HOME, "Desktop"),
         os.path.join(USER_HOME, "Escritorio"),
         os.path.join(USER_HOME, "Documents"),
@@ -65,8 +88,8 @@ def get_user_search_directories() -> List[str]:
     seen = set()
     res = []
     for d in dirs:
-        if d and os.path.exists(d) and os.path.isdir(d) and d not in seen:
-            seen.add(d)
+        if d and os.path.exists(d) and os.path.isdir(d) and d.lower() not in seen:
+            seen.add(d.lower())
             res.append(d)
     return res
 
@@ -120,6 +143,10 @@ def resolve_special_folder(name: str) -> Optional[str]:
         flags=re.I
     ).strip()
     norm = normalize_str(clean)
+
+    # Disallow singular generic file terms from resolving to special system folders
+    if norm in ("imagen", "foto", "archivo", "fichero", "documento", "video", "cancion", "audio", "texto", "pdf"):
+        return None
 
     candidates = SPECIAL_SYSTEM_FOLDERS.get(norm)
     if not candidates:
@@ -276,10 +303,13 @@ def find_file_in_github_dir(filename: str, folder_hint: Optional[str] = None, st
     Ultra-fast, case-insensitive, fuzzy file locator (< 10ms response time).
     Strictly respects file extension for ALL file types when provided by user.
     """
-    filename_clean = re.sub(r'^(?:el\s+archivo|la\s+carpeta|archivo|file)\s+', '', filename.strip(), flags=re.I).strip()
+    filename_clean = re.sub(r'^(?:el\s+archivo|la\s+carpeta|la\s+imagen|el\s+documento|archivo|file|imagen|foto|documento)\s+', '', filename.strip(), flags=re.I).strip() or filename.strip()
     filename_norm = normalize_str(filename_clean)
     target_ext = os.path.splitext(filename_clean)[1].lower()
     has_ext = bool(target_ext)
+
+    IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"}
+    DOC_EXTS = {".txt", ".pdf", ".docx", ".doc", ".xlsx", ".csv", ".md", ".json"}
 
     def _matches_ext(candidate_path: str) -> bool:
         if not has_ext:
@@ -294,25 +324,32 @@ def find_file_in_github_dir(filename: str, folder_hint: Optional[str] = None, st
     if os.path.exists(cwd_path) and os.path.isfile(cwd_path) and _matches_ext(cwd_path):
         return os.path.abspath(cwd_path)
 
-    # 2. Check in-memory fast index (< 1ms)
-    file_cache = scan_user_files(max_depth=3)
-
-    if filename_norm in file_cache and os.path.exists(file_cache[filename_norm]) and _matches_ext(file_cache[filename_norm]):
-        return file_cache[filename_norm]
-
-    # If user omitted extension, try common extensions
-    if not has_ext:
-        common_exts = [".txt", ".html", ".htm", ".md", ".pdf", ".py", ".cpp", ".png", ".jpg", ".json"]
-        for ext in common_exts:
-            cand = f"{filename_norm}{ext}"
-            if cand in file_cache and os.path.exists(file_cache[cand]):
-                return file_cache[cand]
-
-    # 3. If folder_hint is provided, search inside closest matching folder
     search_dirs = get_user_search_directories()
+
+    # 1.5 If folder_hint is provided, check direct join or search inside folder_hint
     if folder_hint:
-        best_folder = find_closest_folder(folder_hint, search_dirs, max_depth=3)
+        best_folder = resolve_special_folder(folder_hint) or find_closest_folder(folder_hint, search_dirs, max_depth=3)
         if best_folder and os.path.isdir(best_folder):
+            # Direct join with filename_clean
+            direct_hint_path = os.path.join(best_folder, filename_clean)
+            if os.path.exists(direct_hint_path) and os.path.isfile(direct_hint_path) and _matches_ext(direct_hint_path):
+                return os.path.abspath(direct_hint_path)
+
+            # Check generic image or file request inside folder_hint
+            if filename_norm in ("imagen", "foto", "la imagen", "la foto"):
+                cands = []
+                for root, dirs, files in os.walk(best_folder, topdown=True):
+                    dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS and not d.startswith(".")]
+                    for f in files:
+                        ext = os.path.splitext(f)[1].lower()
+                        if ext in IMAGE_EXTS:
+                            full_p = os.path.join(root, f)
+                            cands.append((os.path.getmtime(full_p), full_p))
+                if cands:
+                    cands.sort(key=lambda x: x[0], reverse=True)
+                    return cands[0][1]
+
+            # Search filename inside folder_hint
             for root, dirs, files in os.walk(best_folder, topdown=True):
                 dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS and not d.startswith(".")]
                 for f in files:
@@ -324,7 +361,21 @@ def find_file_in_github_dir(filename: str, folder_hint: Optional[str] = None, st
                         if normalize_str(stem) == filename_norm:
                             return full_p
 
-    # 4. Fuzzy fallback match on cache keys strictly filtered by extension
+    # 2. Check in-memory fast index (< 1ms)
+    file_cache = scan_user_files(max_depth=3)
+
+    if filename_norm in file_cache and os.path.exists(file_cache[filename_norm]) and _matches_ext(file_cache[filename_norm]):
+        return file_cache[filename_norm]
+
+    # If user omitted extension and no folder_hint, try common extensions
+    if not has_ext and not folder_hint:
+        common_exts = [".png", ".jpg", ".jpeg", ".txt", ".html", ".htm", ".md", ".pdf", ".py", ".cpp", ".json"]
+        for ext in common_exts:
+            cand = f"{filename_norm}{ext}"
+            if cand in file_cache and os.path.exists(file_cache[cand]):
+                return file_cache[cand]
+
+    # 3. Fuzzy fallback match on cache keys strictly filtered by extension
     cache_keys = [
         k for k in file_cache.keys()
         if _matches_ext(file_cache[k])
@@ -395,14 +446,295 @@ def _open_in_chrome_or_browser(url_or_path: str) -> bool:
     return webbrowser.open(url_or_path)
 
 
+def find_windows_application(app_name: str) -> Optional[str]:
+    """
+    Locates installed Windows desktop applications, games (Epic Games, Steam),
+    Start Menu shortcuts (.lnk), and registry App Paths.
+    """
+    if not app_name or sys.platform != "win32":
+        return None
+
+    import shutil
+    import json
+    norm = normalize_str(app_name).replace(".exe", "").strip()
+    if not norm:
+        return None
+
+    # 0. Windows Built-in System Tools and Common Aliases
+    SYSTEM_APP_ALIASES = {
+        "recortes": "SnippingTool.exe",
+        "herramienta de recortes": "SnippingTool.exe",
+        "recorte": "SnippingTool.exe",
+        "captura": "SnippingTool.exe",
+        "capturas": "SnippingTool.exe",
+        "snipping": "SnippingTool.exe",
+        "snipping tool": "SnippingTool.exe",
+        "calculadora": "calc.exe",
+        "calc": "calc.exe",
+        "bloc de notas": "notepad.exe",
+        "notas": "notepad.exe",
+        "notepad": "notepad.exe",
+        "paint": "mspaint.exe",
+        "dibujo": "mspaint.exe",
+        "mspaint": "mspaint.exe",
+        "administrador de tareas": "taskmgr.exe",
+        "admin tareas": "taskmgr.exe",
+        "taskmgr": "taskmgr.exe",
+        "task manager": "taskmgr.exe",
+        "explorador": "explorer.exe",
+        "explorador de archivos": "explorer.exe",
+        "terminal": "wt.exe",
+        "windows terminal": "wt.exe",
+        "cmd": "cmd.exe",
+        "simbolo del sistema": "cmd.exe",
+        "powershell": "powershell.exe",
+        "panel de control": "control.exe",
+        "control panel": "control.exe",
+    }
+    if norm in SYSTEM_APP_ALIASES:
+        target_exe_name = SYSTEM_APP_ALIASES[norm]
+        resolved_exe = shutil.which(target_exe_name)
+        if resolved_exe:
+            return resolved_exe
+        sys32_cand = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", target_exe_name)
+        if os.path.exists(sys32_cand):
+            return sys32_cand
+
+    # 1. Direct which on PATH
+    which_p = shutil.which(app_name) or shutil.which(f"{norm}.exe")
+    if which_p:
+        return which_p
+
+    # 2. Epic Games Manifests (Fortnite, Rocket League, Unreal Engine, Fall Guys, etc.)
+    epic_manifests = glob.glob("C:/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/*.item")
+    for m in epic_manifests:
+        try:
+            with open(m, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                disp = normalize_str(d.get("DisplayName") or d.get("AppName") or "")
+                if norm == disp or norm in disp or disp in norm:
+                    loc = d.get("InstallLocation")
+                    exe = d.get("LaunchExecutable")
+                    if loc and exe:
+                        full_p = os.path.normpath(os.path.join(loc, exe))
+                        if os.path.exists(full_p):
+                            return full_p
+        except Exception:
+            pass
+
+    # 3. Windows Start Menu Shortcuts (.lnk) and Desktop
+    start_dirs = [
+        os.path.expandvars(r"%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs"),
+        os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"),
+        os.path.expandvars(r"%USERPROFILE%\Desktop"),
+        os.path.expandvars(r"%PUBLIC%\Desktop"),
+    ]
+    for sdir in start_dirs:
+        if os.path.exists(sdir):
+            for root, _, files in os.walk(sdir):
+                for f in files:
+                    if f.lower().endswith(".lnk"):
+                        f_stem = normalize_str(f[:-4])
+                        if norm == f_stem or norm in f_stem or f_stem in norm:
+                            return os.path.normpath(os.path.join(root, f))
+
+    # 4. Windows App Paths in Registry
+    try:
+        import winreg
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+                with winreg.OpenKey(hive, key_path) as k:
+                    num_subkeys = winreg.QueryInfoKey(k)[0]
+                    for i in range(num_subkeys):
+                        sk_name = winreg.EnumKey(k, i)
+                        sk_norm = normalize_str(sk_name).replace(".exe", "")
+                        if norm == sk_norm or norm in sk_norm or sk_norm in norm:
+                            with winreg.OpenKey(k, sk_name) as sk:
+                                val, _ = winreg.QueryValueEx(sk, "")
+                                if val and os.path.exists(val):
+                                    return os.path.normpath(val)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    # 5. Direct game directory scanning (D:\Fortnite\..., C:\Program Files\..., D:\Games\...)
+    direct_candidates = [
+        rf"D:\{norm}",
+        rf"D:\Games\{norm}",
+        rf"C:\Program Files\{norm}",
+        rf"C:\Program Files (x86)\{norm}",
+        rf"C:\Games\{norm}",
+        rf"C:\Epic Games\{norm}",
+        rf"D:\{app_name}",
+    ]
+    for dc in direct_candidates:
+        if os.path.exists(dc) and os.path.isdir(dc):
+            for r, _, fs in os.walk(dc):
+                for f in fs:
+                    if f.lower().endswith(".exe") and norm in normalize_str(f):
+                        return os.path.normpath(os.path.join(r, f))
+
+    return None
+
+
+APP_PROCESS_MAP: Dict[str, List[str]] = {
+    "spotify": ["Spotify.exe", "spotify.exe", "Spotify"],
+    "chrome": ["chrome.exe", "Google Chrome.exe", "Google Chrome"],
+    "google chrome": ["chrome.exe", "Google Chrome.exe", "Google Chrome"],
+    "discord": ["Discord.exe", "discord.exe", "Discord"],
+    "visual studio code": ["Code.exe", "code.exe", "Code"],
+    "vs code": ["Code.exe", "code.exe", "Code"],
+    "vscode": ["Code.exe", "code.exe", "Code"],
+    "code": ["Code.exe", "code.exe", "Code"],
+    "bloc de notas": ["notepad.exe", "Notepad.exe", "notepad"],
+    "notepad": ["notepad.exe", "Notepad.exe", "notepad"],
+    "steam": ["steam.exe", "Steam.exe", "steam"],
+    "edge": ["msedge.exe", "edge.exe", "msedge"],
+    "microsoft edge": ["msedge.exe", "edge.exe", "msedge"],
+    "firefox": ["firefox.exe", "Firefox.exe", "firefox"],
+    "brave": ["brave.exe", "Brave.exe", "brave"],
+    "opera": ["opera.exe", "launcher.exe", "opera"],
+    "calculadora": ["CalculatorApp.exe", "Calculator.exe", "calc.exe"],
+    "calculator": ["CalculatorApp.exe", "Calculator.exe", "calc.exe"],
+    "calc": ["CalculatorApp.exe", "Calculator.exe", "calc.exe"],
+    "word": ["WINWORD.EXE", "winword.exe"],
+    "excel": ["EXCEL.EXE", "excel.exe"],
+    "powerpoint": ["POWERPNT.EXE", "powerpnt.exe"],
+    "telegram": ["Telegram.exe", "telegram.exe", "telegram"],
+    "whatsapp": ["WhatsApp.exe", "whatsapp.exe", "WhatsApp"],
+    "vlc": ["vlc.exe", "VLC.exe", "vlc"],
+    "obs": ["obs64.exe", "obs32.exe", "obs.exe"],
+    "obs studio": ["obs64.exe", "obs32.exe", "obs.exe"],
+    "terminal": ["WindowsTerminal.exe", "cmd.exe", "powershell.exe"],
+    "cmd": ["cmd.exe"],
+    "powershell": ["powershell.exe"],
+    "simbolo del sistema": ["cmd.exe"],
+    "símbolo del sistema": ["cmd.exe"],
+}
+
+
+def close_application_process(target: str, lang: str = "es") -> ToolResult:
+    """
+    Terminates running application processes matching target name or process executable.
+    Cross-platform support with psutil and OS-native command fallbacks (taskkill/pkill/killall).
+    """
+    if not target:
+        msg = "No se especificó la aplicación a cerrar." if lang != "en" else "No application specified to close."
+        return ToolResult(success=False, result_text=msg)
+
+    # Clean target string from filler words
+    target_clean = re.sub(
+        r'^(?:el\s+programa|la\s+app|la\s+aplicaci[oó]n|el\s+proceso|el\s+juego|la\s+ventana|el|la|los|las|un|una|de)\s+',
+        '',
+        target.strip(),
+        flags=re.I
+    ).strip().rstrip(" .!?,;:") or target.strip()
+
+    target_norm = normalize_str(target_clean)
+
+    # 0. Graceful assistant shutdown if closing Koko itself
+    if target_norm in ("koko", "koko assistant", "koko asistente", "asistente", "el asistente", "la app", "la aplicacion", "app", "aplicacion", "esta aplicacion"):
+        msg = "Cerrando Koko Assistant. ¡Hasta pronto!" if lang != "en" else "Closing Koko Assistant. Goodbye!"
+        import threading
+        def _delayed_exit():
+            time.sleep(1.2)
+            if sys.platform == "win32":
+                for exe_name in (
+                    "KokoAssistant.exe", "koko-assistant-ui.exe", "koko.exe",
+                    "koko-assistant.exe", "koko_assistant.exe", "koko-desktop.exe"
+                ):
+                    try:
+                        subprocess.run(["taskkill", "/IM", exe_name, "/F"], capture_output=True, text=True)
+                    except Exception:
+                        pass
+            os._exit(0)
+        threading.Thread(target=_delayed_exit, daemon=True).start()
+        return ToolResult(
+            success=True,
+            result_text=msg,
+            data={"target": "koko", "action": "close_assistant", "killed_count": 1}
+        )
+
+    candidates = set(APP_PROCESS_MAP.get(target_norm, []))
+    candidates.add(target_clean)
+    candidates.add(target_norm)
+    if not target_norm.endswith(".exe"):
+        candidates.add(f"{target_norm}.exe")
+        candidates.add(f"{target_clean}.exe")
+
+    cand_lows = {c.lower() for c in candidates if c}
+    killed_count = 0
+    killed_names = set()
+
+    # 1. Try psutil termination
+    try:
+        import psutil
+        for p in psutil.process_iter(['pid', 'name']):
+            try:
+                pname = p.info.get('name') or ""
+                pname_low = pname.lower()
+
+                is_match = (
+                    pname_low in cand_lows
+                    or any(c in pname_low for c in cand_lows if len(c) >= 3 and c != "exe")
+                    or (target_norm in normalize_str(pname) and len(target_norm) >= 3)
+                )
+
+                if is_match:
+                    p.terminate()
+                    killed_count += 1
+                    killed_names.add(pname)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception as ps_err:
+        logger.debug(f"[SystemActionTool] psutil process search: {ps_err}")
+
+    # 2. OS-native fallback (taskkill on Windows, killall on macOS/Linux)
+    if sys.platform == "win32":
+        for cand in candidates:
+            if cand.lower().endswith(".exe"):
+                try:
+                    res = subprocess.run(["taskkill", "/IM", cand, "/F"], capture_output=True, text=True)
+                    if res.returncode == 0:
+                        killed_count += 1
+                        killed_names.add(cand)
+                except Exception:
+                    pass
+    elif sys.platform == "darwin":
+        try:
+            subprocess.run(["osascript", "-e", f'quit app "{target_clean}"'], capture_output=True)
+            subprocess.run(["killall", target_clean], capture_output=True)
+        except Exception:
+            pass
+    else:
+        try:
+            subprocess.run(["pkill", "-f", target_clean], capture_output=True)
+        except Exception:
+            pass
+
+    display_name = target_clean.capitalize() if target_clean else target
+    if killed_count > 0:
+        msg = (f"Cerrando '{display_name}' ({killed_count} proceso{'s' if killed_count > 1 else ''} finalizado{'s' if killed_count > 1 else ''})."
+               if lang != "en" else
+               f"Closed '{display_name}' ({killed_count} process{'es' if killed_count > 1 else ''} terminated).")
+        return ToolResult(success=True, result_text=msg, data={"target": target_clean, "killed_count": killed_count, "processes": list(killed_names)})
+    else:
+        msg = (f"No se encontró ningún proceso activo de '{display_name}' ejecutándose en el sistema."
+               if lang != "en" else
+               f"No active process found for '{display_name}' running on the system.")
+        return ToolResult(success=True, result_text=msg, data={"target": target_clean, "killed_count": 0})
+
+
 class SystemActionTool(BaseTool):
     """
-    Tool to open files/folders with associated OS app or launch a binary directly.
+    Tool to open files/folders with associated OS app, execute terminal commands, or close running apps.
     Supports ultra-fast in-memory caching and directory exploration ('ls' agent).
     """
 
     name = "system_action"
-    description = "Opens files/folders with associated OS app or executes a binary directly."
+    description = "Opens files/folders, executes terminal commands, or closes running applications."
 
     def execute(self, parameters: Dict) -> ToolResult:
         action = parameters.get("action", "open")
@@ -413,6 +745,66 @@ class SystemActionTool(BaseTool):
         if action in ("copy", "copiar", "duplicar", "move", "mover", "delete", "eliminar", "rename", "renombrar", "list", "listar"):
             from koko.tools.file_ops_tool import FileOpsTool
             return FileOpsTool().execute(parameters)
+
+        # ── CLOSE / TERMINATE RUNNING APPLICATION PROCESS ────────────────────
+        if action in ("close", "cerrar", "kill", "terminate", "finalizar", "stop", "detener", "quit", "exit"):
+            target_to_close = raw_target or parameters.get("app") or parameters.get("process") or folder_hint or ""
+            return close_application_process(target_to_close, lang=lang)
+
+        # ── EXECUTE COMMAND IN CMD / TERMINAL / POWERSHELL ───────────────────
+        command_to_run = parameters.get("command")
+        if not command_to_run and action in ("execute_command", "run_command", "cmd", "terminal", "powershell"):
+            command_to_run = raw_target
+        elif not command_to_run and action == "execute" and not os.path.splitext(raw_target)[1].lower() in {".exe", ".bat", ".cmd", ".ps1", ".sh", ".py"} and not os.path.exists(raw_target):
+            command_to_run = raw_target
+
+        if command_to_run or action in ("execute_command", "run_command", "cmd", "terminal", "powershell"):
+            cmd_clean = (command_to_run or raw_target).strip()
+            # Strip common prompt filler prefixes
+            cmd_clean = re.sub(r'^(?:ejecuta|ejecutar|corre|correr|lanza|lanzar|en\s+cmd|en\s+consola|en\s+terminal|en\s+powershell|cmd|terminal)[:\s]+', '', cmd_clean, flags=re.I).strip()
+            cmd_clean = cmd_clean.strip("\"'`")
+
+            if not cmd_clean or cmd_clean in ("$last_command", "$clipboard_or_last_command", "$output"):
+                msg = "No se encontró ningún comando para ejecutar en la consola." if lang != "en" else "No command found to execute in the console."
+                return ToolResult(success=False, result_text=msg)
+
+            search_dirs = get_user_search_directories()
+            target_cwd = os.getcwd()
+            if folder_hint:
+                resolved_folder = find_closest_folder(folder_hint, search_dirs, max_depth=4)
+                if resolved_folder and os.path.exists(resolved_folder) and os.path.isdir(resolved_folder):
+                    target_cwd = resolved_folder
+
+            terminal_type = parameters.get("terminal", "cmd").lower()
+            logger.info(f"[SystemActionTool] Launching CLI command '{cmd_clean}' in '{target_cwd}' ({terminal_type})")
+
+            try:
+                if sys.platform == "win32":
+                    if terminal_type == "powershell":
+                        subprocess.Popen(
+                            ['powershell.exe', '-NoExit', '-Command', f'Set-Location -Path "{target_cwd}"; {cmd_clean}'],
+                            shell=False,
+                            cwd=target_cwd
+                        )
+                    else:
+                        subprocess.Popen(
+                            ['cmd.exe', '/c', 'start', 'cmd.exe', '/k', f'cd /d "{target_cwd}" && {cmd_clean}'],
+                            shell=False,
+                            cwd=target_cwd
+                        )
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "cd {target_cwd} && {cmd_clean}"'])
+                else:
+                    subprocess.Popen(["x-terminal-emulator", "-e", f'bash -c "cd {target_cwd} && {cmd_clean}; exec bash"'])
+
+                folder_name = os.path.basename(target_cwd)
+                msg = (f"Ejecutando `{cmd_clean}` en la carpeta `{folder_name}` ({target_cwd}) en el Símbolo del sistema."
+                       if lang != "en" else
+                       f"Executing `{cmd_clean}` in folder `{folder_name}` ({target_cwd}) in Command Prompt.")
+                return ToolResult(success=True, result_text=msg, data={"command": cmd_clean, "cwd": target_cwd, "terminal": terminal_type})
+            except Exception as cmd_err:
+                logger.error(f"[SystemActionTool] Error executing command '{cmd_clean}': {cmd_err}")
+                return ToolResult(success=False, result_text=f"Error al ejecutar el comando en la consola: {cmd_err}")
 
         if not raw_target and not folder_hint:
             msg = "No se especificó un archivo o carpeta." if lang != "en" else "No file or folder specified."
@@ -431,11 +823,11 @@ class SystemActionTool(BaseTool):
 
         # Clean target string from filler prefixes
         clean_target = re.sub(
-            r'^(?:el\s+archivo|la\s+carpeta|el\s+directorio|la\s+imagen|el\s+documento|carpeta|folder|directorio|archivo|file|de\s+la|de\s+el|del|de|a\s+la|al|a)\s+',
+            r'^(?:el\s+juego|el\s+programa|la\s+app|la\s+aplicaci[oó]n|el\s+archivo|la\s+carpeta|el\s+directorio|el\s+repositorio|el\s+repo|el\s+proyecto|la\s+imagen|el\s+documento|carpeta|folder|directorio|repositorio|repo|proyecto|archivo|file|de\s+la|de\s+el|del|de|a\s+la|al|a)\s+',
             '',
             raw_target,
             flags=re.I
-        ).strip() or raw_target
+        ).strip().rstrip(" .!?,;:") or raw_target.rstrip(" .!?,;:")
 
         # ── ACTION: OPEN FIRST ORGANIC WEB LINK / WEBSITE ────────────────────
         if action in ("open_first_link", "open_web", "open_site") or re.search(r'\b(?:primer\s+enlace|primer\s+resultado|primera\s+acepci[oó]n|primer\s+link|sitio\s+web|p[aá]gina\s+web)\b', clean_target, re.I):
@@ -486,10 +878,16 @@ class SystemActionTool(BaseTool):
         search_dirs = get_user_search_directories()
         target_path: Optional[str] = None
 
-        # 1. Try special system folder resolution (Downloads/Descargas, Documents, Desktop, etc.)
-        target_path = resolve_special_folder(clean_target)
-        if not target_path and folder_hint:
-            target_path = resolve_special_folder(folder_hint)
+        # 0. Check Windows Application / Game resolver first (e.g. Fortnite, Discord, Steam, Spotify, Chrome)
+        if not folder_hint and not any(w in raw_target.lower() for w in ["carpeta", "folder", "directorio"]):
+            target_path = find_windows_application(clean_target)
+
+        target_ext = os.path.splitext(clean_target)[1].lower()
+        is_folder_request = any(w in raw_target.lower() for w in ["carpeta", "folder", "directorio", "repositorio", "repo", "proyecto", "project"])
+
+        # 1. Try special system folder resolution (Downloads/Descargas, Documents, Desktop, etc.) only if requested
+        if not target_path and (is_folder_request or not target_ext):
+            target_path = resolve_special_folder(clean_target)
 
         # 2. If target is an existing absolute or relative path
         if not target_path:
@@ -498,23 +896,49 @@ class SystemActionTool(BaseTool):
             elif os.path.exists(raw_target):
                 target_path = os.path.abspath(raw_target)
 
-        # 3. Check if user asked to open a folder explicitly or target has no extension
-        target_ext = os.path.splitext(clean_target)[1].lower()
-        if not target_path and (not target_ext or "carpeta" in raw_target.lower() or "folder" in raw_target.lower() or folder_hint):
-            query_folder = folder_hint or clean_target
-            folder_match = find_closest_folder(query_folder, search_dirs)
-            if folder_match and os.path.exists(folder_match) and os.path.isdir(folder_match):
-                target_path = folder_match
+        # 3. Check if clean_target is a subfolder inside folder_hint or explicit folder request
+        if not target_path and (is_folder_request or bool(folder_hint)):
+            # A. If clean_target contains a sub-path / repository pattern (e.g. "KokoMusic en KokoWorks" -> sub="KokoMusic", parent="KokoWorks")
+            if re.search(r'\s+(?:en|de|del|dentro\s+de)\s+', clean_target, re.I):
+                parts = re.split(r'\s+(?:en|de|del|dentro\s+de)\s+', clean_target, maxsplit=1, flags=re.I)
+                if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+                    clean_sub = parts[0].strip()
+                    hint_sub = parts[1].strip()
+                    parent_match = find_closest_folder(hint_sub, search_dirs, max_depth=3)
+                    if parent_match and os.path.exists(parent_match) and os.path.isdir(parent_match):
+                        sub_match = find_closest_folder(clean_sub, [parent_match], max_depth=3)
+                        if sub_match and os.path.exists(sub_match) and os.path.isdir(sub_match):
+                            target_path = sub_match
 
-        # 4. Search files across GitHub / user directories
+            # B. If both folder_hint and clean_target are provided and different (e.g. folder_hint='KokoWorks', clean_target='KokoMusic')
+            if not target_path and folder_hint and clean_target and normalize_str(clean_target) != normalize_str(folder_hint):
+                parent_match = resolve_special_folder(folder_hint) or find_closest_folder(folder_hint, search_dirs, max_depth=3)
+                if parent_match and os.path.exists(parent_match) and os.path.isdir(parent_match):
+                    sub_match = find_closest_folder(clean_target, [parent_match], max_depth=3)
+                    if sub_match and os.path.exists(sub_match) and os.path.isdir(sub_match):
+                        target_path = sub_match
+
+            # C. Try finding clean_target directly across search directories if folder requested
+            if not target_path and clean_target and is_folder_request:
+                folder_match = find_closest_folder(clean_target, search_dirs, max_depth=4)
+                if folder_match and os.path.exists(folder_match) and os.path.isdir(folder_match):
+                    target_path = folder_match
+
+        # 4. Search files across GitHub / user directories / inside folder_hint
         if not target_path:
             target_path = find_file_in_github_dir(clean_target, folder_hint=folder_hint)
         if not target_path and clean_target != raw_target:
             target_path = find_file_in_github_dir(raw_target, folder_hint=folder_hint)
 
+        # 5. Try finding folder_hint across search directories as fallback
+        if not target_path and folder_hint:
+            folder_match = resolve_special_folder(folder_hint) or find_closest_folder(folder_hint, search_dirs, max_depth=4)
+            if folder_match and os.path.exists(folder_match) and os.path.isdir(folder_match):
+                target_path = folder_match
+
         # 5. Last attempt: general folder search if not tried yet
         if not target_path and not target_ext:
-            target_path = find_closest_folder(clean_target, search_dirs)
+            target_path = find_closest_folder(clean_target, search_dirs, max_depth=4)
 
         # If still not found, report error politely without assuming CWD is the target
         if not target_path:

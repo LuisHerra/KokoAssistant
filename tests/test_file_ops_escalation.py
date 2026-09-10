@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 import os
 from pathlib import Path
 
@@ -37,7 +38,8 @@ class TestFileOpsEscalation(unittest.TestCase):
         decision = router.route("mueve new.cpp a la carpeta koko assistant")
         self.assertGreater(decision.complexity, 0.3)
 
-    def test_orchestrator_tool_failure_escalation(self):
+    @unittest.mock.patch("koko.pipeline.orchestrator.call_complex_layer", return_value="Escalated response")
+    def test_orchestrator_tool_failure_escalation(self, mock_complex):
         """Orchestrator should trigger layer escalation if local file tool fails on missing target."""
         orchestrator = KokoOrchestrator(play_audio=False)
         result = orchestrator.process_user_input("mueve archivo_inexistente_9999.cpp a la carpeta koko assistant")

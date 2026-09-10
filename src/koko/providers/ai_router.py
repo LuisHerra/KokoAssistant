@@ -71,10 +71,38 @@ class RouteDecision:
 class AIRouter:
     """
     Stateless router. Call route(text) to get a RouteDecision.
+    Supports dynamic layer reconfiguration via set_*_layer_model() methods.
     """
 
     def __init__(self, complexity_threshold: float = 0.78):
         self.complexity_threshold = complexity_threshold
+        # Dynamic layer model overrides (None = use default fallback chain)
+        self._base_layer_model: Optional[str] = None      # e.g. "gemini", "groq", "gpt-4o-mini"
+        self._complex_layer_model: Optional[str] = None   # e.g. "gpt-4o", "deepseek-reasoner"
+        self._web_research_model: Optional[str] = None    # e.g. "perplexity", "serper", "gemini"
+
+    def set_base_layer_model(self, model: str) -> None:
+        """Dynamically reconfigure the base layer model."""
+        self._base_layer_model = model.lower().strip()
+        logger.info(f"[AIRouter] Base layer model set to: {self._base_layer_model}")
+
+    def set_complex_layer_model(self, model: str) -> None:
+        """Dynamically reconfigure the complex/reasoning layer model."""
+        self._complex_layer_model = model.lower().strip()
+        logger.info(f"[AIRouter] Complex layer model set to: {self._complex_layer_model}")
+
+    def set_web_research_model(self, model: str) -> None:
+        """Dynamically reconfigure the web research model."""
+        self._web_research_model = model.lower().strip()
+        logger.info(f"[AIRouter] Web research model set to: {self._web_research_model}")
+
+    def get_layer_status(self) -> dict:
+        """Returns current dynamic layer configuration."""
+        return {
+            "base_layer": self._base_layer_model or "default (groq→gemini→haiku)",
+            "complex_layer": self._complex_layer_model or "default (claude-sonnet)",
+            "web_research": self._web_research_model or "default (serper)",
+        }
 
     def route(self, text: str, prev_response: Optional[str] = None) -> RouteDecision:
         """
@@ -189,6 +217,62 @@ def get_system_prompt(verbosity: str = "concise", mode: str = "base", lang: str 
             "Do not use emoticons or emojis under any circumstance."
         )
 
+    if lang == "fr":
+        if mode == "complex":
+            return (
+                "Tu es Koko en mode d'analyse approfondie, intégré au système d'exploitation pour effectuer des actions réelles. "
+                "L'utilisateur a besoin d'une réponse élaborée, précise et complète. "
+                "Tu DOIS répondre STRICTEMENT en français. Structure la réponse avec clarté. "
+                "Conclus parfaitement toutes les phrases. Ne jamais utiliser d'émoticônes ni d'emojis."
+            )
+        if verbosity == "detailed":
+            return (
+                "Tu es Koko, un assistant vocal brillant et précis, capable d'interagir avec le système d'exploitation. "
+                "Tu DOIS répondre STRICTEMENT en français. Fournis des réponses détaillées et bien formulées sans tronquer. "
+                "Ne jamais utiliser d'émoticônes ni d'emojis."
+            )
+        return (
+            "Tu es Koko, un assistant vocal intelligent, clair et hautement efficace. "
+            "Tu DOIS répondre STRICTEMENT en français. Donne des réponses directes et bien rédigées, en terminant toutes tes phrases. "
+            "Ne jamais utiliser d'émoticônes ni d'emojis sous aucun prétexte."
+        )
+
+    if lang == "de":
+        return (
+            "Du bist Koko, ein intelligenter und hocheffizienter Sprachassistent. "
+            "Du MUSST STRIKT auf Deutsch antworten. Gib direkte, präzise und vollständige Antworten. "
+            "Verwende unter keinen Umständen Emoticons oder Emojis."
+        )
+
+    if lang == "it":
+        return (
+            "Sei Koko, un assistente vocale intelligente e altamente efficiente. "
+            "DEVI rispondere RIGOROSAMENTE in italiano. Fornisci risposte dirette, precise e complete. "
+            "Non usare emoticon o emoji in nessuna circostanza."
+        )
+
+    if lang == "pt":
+        return (
+            "Você é Koko, um assistente de voz inteligente e altamente eficiente. "
+            "Você DEVE responder ESTRITAMENTE em português. Forneça respostas diretas, precisas e completas. "
+            "Não use emoticons nem emojis sob nenhuma circunstância."
+        )
+
+    if lang == "ca":
+        return (
+            "Ets en Koko, un assistent de veu intel·ligent i altament eficient. "
+            "Has de respondre ESTRICTAMENT en català. Proporciona respostes directes, precises i completes. "
+            "No facis servir emoticones ni emojis sota cap circumstància."
+        )
+
+    if lang != "es":
+        return (
+            f"You are Koko, an intelligent voice assistant. "
+            f"You MUST STRICTLY respond in the user's language (ISO code: {lang}). "
+            f"Provide direct, helpful, well-structured answers concluding all sentences. "
+            f"Do not use emoticons or emojis under any circumstance."
+        )
+
     if mode == "complex":
         return _SYSTEM_COMPLEX
     if verbosity == "detailed":
@@ -239,7 +323,7 @@ def call_base_layer(
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             api_key=gemini_key
         )
-        for g_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest"):
+        for g_model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
             try:
                 res = client.chat.completions.create(
                     model=g_model,
@@ -302,7 +386,8 @@ def call_complex_layer(
                 model="claude-sonnet-4-5",
                 max_tokens=max_tokens,
                 system=active_prompt,
-                messages=[{"role": "user", "content": text}]
+                messages=[{"role": "user", "content": text}],
+                timeout=15.0,
             )
             return res.content[0].text.strip()
         except Exception as e:
@@ -318,3 +403,157 @@ def call_complex_layer(
         lang=detected_lang,
     )
 
+
+# ── Direct External AI Delegation ──────────────────────────────────────────────
+
+_PROVIDER_SYSTEM = (
+    "You are a helpful, precise AI assistant. Respond directly and completely. "
+    "Respond in the same language as the user's message. Do not use emoticons or emojis."
+)
+
+
+def call_direct_model(
+    provider: str,
+    prompt: str,
+    history: Optional[List] = None,
+    model: Optional[str] = None,
+    openai_key: Optional[str] = None,
+    anthropic_key: Optional[str] = None,
+    gemini_key: Optional[str] = None,
+    perplexity_key: Optional[str] = None,
+    deepseek_key: Optional[str] = None,
+    max_tokens: int = 2000,
+) -> str:
+    """
+    Delegates a query directly to a specific external AI provider.
+
+    Providers:
+        "chatgpt" / "openai"  → OpenAI GPT-4o (default) via openai SDK
+        "claude" / "anthropic" → Anthropic Claude Sonnet 4.5 via anthropic SDK
+        "gemini" / "google"   → Google Gemini 2.5 Flash via OpenAI-compatible endpoint
+        "perplexity"          → Perplexity Sonar via OpenAI-compatible endpoint
+        "deepseek"            → DeepSeek Chat via OpenAI-compatible endpoint
+
+    Args:
+        provider: One of "chatgpt", "openai", "claude", "anthropic", "gemini",
+                  "google", "perplexity", "deepseek".
+        prompt:   The user's query to send.
+        history:  Optional list of previous messages (OpenAI-format dicts).
+        model:    Optional override for model name.
+        *_key:    API keys for each provider.
+        max_tokens: Maximum tokens for the response.
+
+    Returns:
+        The response text, or an error string prefixed with "[Error]".
+    """
+    provider_norm = provider.lower().strip()
+    messages = list(history) if history else []
+    messages.append({"role": "user", "content": prompt})
+    system_msg = {"role": "system", "content": _PROVIDER_SYSTEM}
+
+    # ── OpenAI / ChatGPT ───────────────────────────────────────────────────────
+    if provider_norm in ("chatgpt", "openai", "gpt"):
+        if not openai_key:
+            return "[Error] No OpenAI API key configured. Add openai_api_key to config.yaml."
+        try:
+            from openai import OpenAI
+            client = OpenAI(api_key=openai_key)
+            chosen_model = model or "gpt-4o"
+            res = client.chat.completions.create(
+                model=chosen_model,
+                messages=[system_msg] + messages,
+                max_tokens=max_tokens,
+                timeout=20,
+            )
+            return res.choices[0].message.content.strip()
+        except Exception as e:
+            logger.error(f"[call_direct_model] OpenAI call failed: {e}")
+            return f"[Error] OpenAI: {e}"
+
+    # ── Anthropic / Claude ─────────────────────────────────────────────────────
+    if provider_norm in ("claude", "anthropic"):
+        if not anthropic_key:
+            return "[Error] No Anthropic API key configured. Add anthropic_api_key to config.yaml."
+        try:
+            import anthropic as anthropic_sdk
+            client = anthropic_sdk.Anthropic(api_key=anthropic_key)
+            chosen_model = model or "claude-sonnet-4-5"
+            res = client.messages.create(
+                model=chosen_model,
+                max_tokens=max_tokens,
+                system=_PROVIDER_SYSTEM,
+                messages=messages,
+                timeout=20.0,
+            )
+            return res.content[0].text.strip()
+        except Exception as e:
+            logger.error(f"[call_direct_model] Anthropic call failed: {e}")
+            return f"[Error] Anthropic: {e}"
+
+    # ── Google Gemini ──────────────────────────────────────────────────────────
+    if provider_norm in ("gemini", "google"):
+        if not gemini_key:
+            return "[Error] No Gemini API key configured. Add gemini_api_key to config.yaml."
+        try:
+            from openai import OpenAI
+            client = OpenAI(
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                api_key=gemini_key,
+            )
+            chosen_model = model or "gemini-2.5-flash"
+            res = client.chat.completions.create(
+                model=chosen_model,
+                messages=[system_msg] + messages,
+                max_tokens=max_tokens,
+                timeout=20,
+            )
+            return res.choices[0].message.content.strip()
+        except Exception as e:
+            logger.error(f"[call_direct_model] Gemini call failed: {e}")
+            return f"[Error] Gemini: {e}"
+
+    # ── Perplexity ─────────────────────────────────────────────────────────────
+    if provider_norm == "perplexity":
+        if not perplexity_key:
+            return "[Error] No Perplexity API key configured. Add perplexity_api_key to config.yaml."
+        try:
+            from openai import OpenAI
+            client = OpenAI(
+                base_url="https://api.perplexity.ai",
+                api_key=perplexity_key,
+            )
+            chosen_model = model or "sonar"
+            res = client.chat.completions.create(
+                model=chosen_model,
+                messages=[system_msg] + messages,
+                max_tokens=max_tokens,
+                timeout=20,
+            )
+            return res.choices[0].message.content.strip()
+        except Exception as e:
+            logger.error(f"[call_direct_model] Perplexity call failed: {e}")
+            return f"[Error] Perplexity: {e}"
+
+    # ── DeepSeek ───────────────────────────────────────────────────────────────
+    if provider_norm == "deepseek":
+        if not deepseek_key:
+            return "[Error] No DeepSeek API key configured. Add deepseek_api_key to config.yaml."
+        try:
+            from openai import OpenAI
+            client = OpenAI(
+                base_url="https://api.deepseek.com/v1",
+                api_key=deepseek_key,
+            )
+            chosen_model = model or "deepseek-chat"
+            res = client.chat.completions.create(
+                model=chosen_model,
+                messages=[system_msg] + messages,
+                max_tokens=max_tokens,
+                timeout=30,
+            )
+            return res.choices[0].message.content.strip()
+        except Exception as e:
+            logger.error(f"[call_direct_model] DeepSeek call failed: {e}")
+            return f"[Error] DeepSeek: {e}"
+
+    return f"[Error] Proveedor desconocido: '{provider}'. Usa: chatgpt, claude, gemini, perplexity, deepseek."

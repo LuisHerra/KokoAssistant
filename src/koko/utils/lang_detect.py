@@ -62,7 +62,7 @@ _PT_PATTERNS = [
 ]
 
 
-# ── English / Spanish Core Vocab Sets for Ultra-Fast Instant Classification ───
+# ── Multi-Language Core Vocab Sets for Ultra-Fast Instant Classification ───
 _EN_CORE_WORDS = {
     "the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not",
     "on", "with", "he", "as", "you", "do", "at", "this", "but", "his", "by", "from",
@@ -75,36 +75,103 @@ _EN_CORE_WORDS = {
     "way", "even", "new", "want", "because", "any", "these", "give", "day", "most", "us",
     "is", "are", "was", "were", "been", "being", "famous", "explain", "tell", "show", "open",
     "search", "play", "why", "where", "should", "please", "thanks", "hello", "hi", "weather",
-    "play", "song", "video", "channel", "movie", "trailer", "computer", "science", "born"
+    "song", "video", "channel", "movie", "trailer", "computer", "science", "born"
 }
 
 _ES_CORE_WORDS = {
-    "el", "la", "de", "que", "y", "a", "en", "un", "ser", "se", "no", "haber", "por", "con",
-    "su", "para", "como", "estar", "tener", "le", "lo", "todo", "pero", "más", "mas",
-    "hacer", "o", "poder", "decir", "este", "ir", "otro", "ese", "si", "me", "ya",
-    "ver", "porque", "dar", "cuando", "él", "muy", "sin", "vez", "mucho", "saber",
-    "qué", "sobre", "mi", "alguno", "mismo", "yo", "también", "tambien", "hasta",
-    "año", "dos", "querer", "entre", "así", "asi", "primero", "desde", "grande", "eso",
-    "ni", "nos", "llegar", "pasar", "tiempo", "ella", "sí", "es", "son", "fue", "era",
-    "hola", "cuál", "cual", "cómo", "dónde", "donde", "cuándo", "por qué", "porque",
-    "gracias", "por favor", "abre", "pon", "busca", "reproduce", "canción", "cancion", "clima",
-    "quién", "quien", "famoso", "película", "pelicula", "tráiler", "trailer", "último", "ultimo"
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "que", "y", "a", "en", "ser", "se",
+    "no", "haber", "por", "con", "su", "para", "como", "estar", "tener", "le", "lo", "todo", "pero",
+    "más", "mas", "hacer", "o", "poder", "decir", "este", "esta", "estos", "estas", "ir", "otro", "ese",
+    "si", "me", "ya", "ver", "porque", "dar", "cuando", "él", "muy", "sin", "vez", "mucho", "saber",
+    "qué", "sobre", "mi", "alguno", "mismo", "yo", "también", "tambien", "hasta", "año", "dos",
+    "querer", "entre", "así", "asi", "primero", "desde", "grande", "eso", "ni", "nos", "llegar",
+    "pasar", "tiempo", "ella", "sí", "es", "son", "fue", "era", "hola", "cuál", "cual", "cómo",
+    "dónde", "donde", "cuándo", "por qué", "gracias", "por favor", "abre", "pon", "busca",
+    "reproduce", "canción", "cancion", "clima", "quién", "quien", "película", "pelicula", "tráiler"
+}
+
+_FR_CORE_WORDS = {
+    "le", "la", "les", "des", "du", "un", "une", "et", "est", "sont", "être", "avoir", "ai", "as",
+    "avons", "avez", "ont", "suis", "sommes", "êtes", "pour", "dans", "sur", "avec", "par",
+    "ce", "cet", "cette", "ces", "qui", "que", "quoi", "dont", "où", "quand", "comment",
+    "pourquoi", "quel", "quelle", "quels", "quelles", "je", "tu", "il", "elle", "nous", "vous",
+    "ils", "elles", "on", "me", "te", "se", "lui", "leur", "y", "en", "ne", "pas", "plus", "tout",
+    "tous", "toute", "toutes", "faire", "fait", "peux", "peut", "pouvez", "dire", "dit", "dis",
+    "voir", "veux", "veut", "voulez", "bonjour", "merci", "salut", "valeur", "valeurs", "cours",
+    "action", "actions", "prix", "très", "bien", "ça", "ca", "va"
+}
+
+_DE_CORE_WORDS = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "einem", "einen", "eines",
+    "und", "in", "zu", "nicht", "von", "sie", "ist", "sich", "mit", "dass", "er", "es", "ich",
+    "auf", "so", "auch", "als", "an", "nach", "wie", "im", "für", "fuer", "man", "aber", "aus",
+    "durch", "wenn", "nur", "war", "noch", "werden", "bei", "hat", "wir", "was", "wird", "sein",
+    "welche", "kann", "kannst", "können", "koennen", "bitte", "danke", "hallo", "guten", "morgen",
+    "tag", "heute", "preis", "aktie", "aktien", "wert", "öffnen", "oeffnen", "suche", "zeigen"
+}
+
+_IT_CORE_WORDS = {
+    "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "e", "ed", "è", "sono", "essere",
+    "avere", "ho", "hai", "ha", "abbiamo", "avete", "hanno", "in", "con", "su", "per", "tra", "fra",
+    "di", "da", "che", "chi", "cosa", "come", "dove", "quando", "perché", "perche", "quale", "quali",
+    "questo", "questa", "questi", "queste", "io", "tu", "lui", "lei", "noi", "voi", "loro",
+    "mi", "ti", "si", "ci", "vi", "non", "più", "piu", "tutto", "tutti", "fare", "fatto",
+    "posso", "puoi", "può", "potete", "dire", "detto", "vedere", "voglio", "ciao", "grazie",
+    "buongiorno", "prezzo", "valore", "azione", "azioni"
+}
+
+_PT_CORE_WORDS = {
+    "o", "a", "os", "as", "um", "uma", "uns", "umas", "e", "é", "são", "sao", "ser", "estar",
+    "ter", "tem", "temos", "têm", "em", "no", "na", "nos", "nas", "com", "por", "para", "de", "do",
+    "da", "dos", "das", "que", "quem", "como", "onde", "quando", "porque", "por que", "qual", "quais",
+    "este", "esta", "estes", "estas", "isto", "esse", "essa", "isso", "eu", "você", "voce", "ele", "ela",
+    "nós", "eles", "elas", "me", "te", "se", "lhe", "não", "nao", "mais", "tudo", "todos",
+    "fazer", "posso", "pode", "dizer", "ver", "quero", "olá", "ola", "obrigado", "obrigada",
+    "preço", "preco", "valor", "ação", "acao", "ações", "acoes"
+}
+
+_CA_CORE_WORDS = {
+    "el", "la", "els", "les", "un", "una", "uns", "unes", "i", "és", "són", "son", "ser", "estar",
+    "tenir", "té", "en", "amb", "per", "de", "del", "dels", "que", "qui", "què", "com",
+    "on", "quan", "per què", "per que", "quin", "quina", "quins", "quines", "aquest", "aquesta",
+    "aquests", "aquestes", "jo", "tu", "ell", "ella", "nosaltres", "vosaltres", "ells", "elles",
+    "em", "et", "es", "ens", "us", "no", "més", "mes", "tot", "tots", "tota", "totes", "fer",
+    "puc", "pots", "pot", "dir", "veure", "vull", "hola", "gràcies", "gracies", "si us plau",
+    "preu", "valor", "acció", "accio", "accions"
 }
 
 
 def _word_set_detect(text: str) -> Optional[str]:
     """Instant heuristic classification based on core language tokens."""
-    tokens = set(re.findall(r"\b[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ']+\b", text.lower()))
+    tokens = set(re.findall(r"\b[a-zA-ZáéíóúüñÁÉÍÓÚÜÑàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛäëïöüÄËÏÖÜçÇãõÃÕ']+\b", text.lower()))
     if not tokens:
         return None
 
-    en_matches = len(tokens.intersection(_EN_CORE_WORDS))
-    es_matches = len(tokens.intersection(_ES_CORE_WORDS))
+    scores = {
+        "en": len(tokens.intersection(_EN_CORE_WORDS)),
+        "es": len(tokens.intersection(_ES_CORE_WORDS)),
+        "fr": len(tokens.intersection(_FR_CORE_WORDS)),
+        "de": len(tokens.intersection(_DE_CORE_WORDS)),
+        "it": len(tokens.intersection(_IT_CORE_WORDS)),
+        "pt": len(tokens.intersection(_PT_CORE_WORDS)),
+        "ca": len(tokens.intersection(_CA_CORE_WORDS)),
+    }
 
-    if en_matches > es_matches and en_matches >= 1:
-        return "en"
-    if es_matches > en_matches and es_matches >= 1:
-        return "es"
+    # Strong language-specific tokens
+    if any(tok in ("ça", "c'est", "peux", "vous", "nous", "valeurs", "bonjour", "merci", "s'il") for tok in tokens):
+        scores["fr"] += 3
+    if any(tok in ("der", "die", "das", "nicht", "bitte", "danke", "können", "kannst") for tok in tokens):
+        scores["de"] += 3
+    if any(tok in ("perché", "perche", "grazie", "buongiorno", "posso", "puoi", "questo", "questi") for tok in tokens):
+        scores["it"] += 3
+    if any(tok in ("você", "voce", "não", "nao", "obrigado", "obrigada", "ações", "acoes") for tok in tokens):
+        scores["pt"] += 3
+    if any(tok in ("gràcies", "gracies", "si us plau", "aquesta", "aquests", "dels") for tok in tokens):
+        scores["ca"] += 3
+
+    best_lang, best_score = max(scores.items(), key=lambda item: item[1])
+    if best_score >= 1:
+        return best_lang
     return None
 
 

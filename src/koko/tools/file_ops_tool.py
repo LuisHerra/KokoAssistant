@@ -138,6 +138,8 @@ class FileOpsTool(BaseTool):
             return self._list(params, lang)
         elif action in ("read", "cat", "get_content"):
             return self._read(params, lang)
+        elif action in ("create", "write", "save", "crear", "escribir", "guardar", "append", "añadir", "anadir"):
+            return self._write(params, lang)
         elif action == "delete":
             return self._delete(params, lang)
         elif action == "move":
@@ -150,6 +152,7 @@ class FileOpsTool(BaseTool):
             return self._create_dir(params, lang)
         else:
             return ToolResult(success=False, result_text=f"Acción desconocida: '{action}'.")
+
 
     # ── Read ───────────────────────────────────────────────────────────────────
     def _read(self, params: Dict, lang: str) -> ToolResult:
@@ -291,13 +294,20 @@ class FileOpsTool(BaseTool):
                 success=True,
                 result_text=msg,
                 data={
-                    "moved_to": result_path,
+                    "moved_to": str(result_path),
+                    "path": str(result_path),
+                    "file_path": str(result_path),
+                    "target": source.name,
+                    "fileName": source.name,
+                    "destFolder": dest_folder_name,
+                    "destination": dest_folder_name,
+                    "folder_hint": dest_folder_name,
                     "transfer": {
                         "op": "move",
                         "fileName": source.name,
                         "sourcePath": source_path_str,
                         "sourceFolder": source_folder,
-                        "destPath": result_path,
+                        "destPath": str(result_path),
                         "destFolder": dest_folder_name,
                         "isDir": is_dir,
                         "sizeBytes": size_bytes,
@@ -365,6 +375,13 @@ class FileOpsTool(BaseTool):
                 result_text=msg,
                 data={
                     "copied_to": str(result_path),
+                    "path": str(result_path),
+                    "file_path": str(result_path),
+                    "target": source.name,
+                    "fileName": source.name,
+                    "destFolder": dest_folder_name,
+                    "destination": dest_folder_name,
+                    "folder_hint": dest_folder_name,
                     "transfer": {
                         "op": "copy",
                         "fileName": source.name,
@@ -459,3 +476,134 @@ class FileOpsTool(BaseTool):
             return ToolResult(success=True, result_text=msg, data={"path": str(path)})
         except Exception as e:
             return ToolResult(success=False, result_text=f"Error al crear carpeta: {e}")
+
+    # ── Write / Create File ────────────────────────────────────────────────────
+    def _write(self, params: Dict, lang: str) -> ToolResult:
+        import re
+        from koko.tools.system_tool import resolve_special_folder, find_closest_folder, get_user_search_directories
+
+        target_raw = params.get("target", "").strip() or params.get("file", "").strip() or params.get("filename", "").strip()
+        content = params.get("content") or params.get("text") or params.get("body") or ""
+        folder_hint = params.get("folder_hint") or params.get("folder") or params.get("directory")
+        mode = params.get("mode", "w").lower()
+        if params.get("action") in ("append", "añadir", "anadir"):
+            mode = "a"
+
+        # Clean generic descriptions from target_raw
+        clean_name = re.sub(
+            r'^(?:el\s+archivo|la\s+carpeta|un\s+nuevo\s+documento\s+de\s+texto|un\s+nuevo\s+documento|un\s+nuevo\s+archivo|un\s+archivo\s+de\s+texto|un\s+documento\s+de\s+texto|un\s+archivo|un\s+documento|archivo|documento|file)\s*(?:llamado|titulado|con\s+nombre|name)?\s*',
+            '',
+            target_raw,
+            flags=re.I
+        ).strip()
+
+        # If clean_name has folder preposition (e.g. "notas.txt en el Escritorio")
+        prep_m = re.search(
+            r'^(.*?)\s+(?:en\s+el\s+directorio|en\s+la\s+carpeta|en\s+el|en\s+la|en)\s+([a-zA-Z0-9À-ú_\.-]+)$',
+            clean_name,
+            re.I
+        )
+        if prep_m:
+            clean_name = prep_m.group(1).strip()
+            if not folder_hint:
+                folder_hint = prep_m.group(2).strip()
+
+        _INVALID_NAMES = {
+            "y", "e", "o", "u", "el", "la", "un", "una", "los", "las", "este", "esta",
+            "documento", "archivo", "fichero", "file", "texto", "nuevo", "nueva",
+            "y lo guardes", "y guardalo", "guardalo", "guardes", "lo guardes", "guardar",
+            "y.txt", "y_lo_guardes.txt", "guardalo.txt", "guardes.txt", "lo_guardes.txt", "documento.txt"
+        }
+        if not clean_name or clean_name.lower() in _INVALID_NAMES or clean_name.lower().startswith("y.") or clean_name.lower().startswith("y_") or clean_name.lower() == "y":
+            clean_name = "resumen.txt" if ("resumen" in str(content).lower() or "resumen" in target_raw.lower() or "resume" in target_raw.lower()) else "documento.txt"
+
+        # Ensure file extension
+        if not os.path.splitext(clean_name)[1]:
+            clean_name = f"{clean_name}.txt"
+
+
+        # Resolve destination directory
+        dest_dir: Optional[Path] = None
+        if folder_hint:
+            if os.path.exists(folder_hint) and os.path.isdir(folder_hint):
+                dest_dir = Path(folder_hint)
+            else:
+                special = resolve_special_folder(folder_hint)
+                if special and os.path.exists(special):
+                    dest_dir = Path(special)
+                else:
+                    search_dirs = get_user_search_directories()
+                    found_dir = find_closest_folder(folder_hint, search_dirs)
+                    if found_dir and os.path.exists(found_dir):
+                        dest_dir = Path(found_dir)
+                    elif os.path.isabs(folder_hint):
+                        dest_dir = Path(folder_hint)
+
+        if not dest_dir:
+            if os.path.isabs(clean_name):
+                dest_file = Path(clean_name)
+                dest_dir = dest_file.parent
+            else:
+                # Prefer Desktop, fallback to Documents, then USER_HOME
+                desktop = USER_HOME / "Desktop"
+                escritorio = USER_HOME / "Escritorio"
+                if desktop.exists():
+                    dest_dir = desktop
+                elif escritorio.exists():
+                    dest_dir = escritorio
+                else:
+                    docs = USER_HOME / "Documents"
+                    dest_dir = docs if docs.exists() else USER_HOME
+
+        if os.path.isabs(clean_name):
+            dest_file = Path(clean_name)
+        else:
+            dest_file = dest_dir / clean_name
+
+
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            file_mode = "a" if mode == "a" else "w"
+            with open(dest_file, file_mode, encoding="utf-8") as f:
+                if mode == "a" and dest_file.stat().st_size > 0:
+                    f.write("\n" + str(content))
+                else:
+                    f.write(str(content))
+
+            dest_folder_name = dest_dir.name or str(dest_dir)
+            size_bytes = dest_file.stat().st_size
+            msg = (f"Documento '{dest_file.name}' guardado correctamente en '{dest_folder_name}'."
+                   if lang != "en" else
+                   f"File '{dest_file.name}' saved successfully in '{dest_folder_name}'.")
+
+            logger.info(f"[FileOpsTool] File written: {dest_file} ({size_bytes} bytes)")
+            return ToolResult(
+                success=True,
+                result_text=msg,
+                data={
+                    "path": str(dest_file),
+                    "file_path": str(dest_file),
+                    "target": dest_file.name,
+                    "fileName": dest_file.name,
+                    "destFolder": dest_folder_name,
+                    "destination": dest_folder_name,
+                    "folder_hint": dest_folder_name,
+                    "content": str(content),
+                    "size_bytes": size_bytes,
+                    "transfer": {
+                        "op": "copy",
+                        "fileName": dest_file.name,
+                        "sourcePath": "Koko Assistant",
+                        "sourceFolder": "Generado",
+                        "destPath": str(dest_file),
+                        "destFolder": dest_folder_name,
+                        "isDir": False,
+                        "sizeBytes": size_bytes,
+                        "status": "success"
+                    }
+                }
+            )
+        except Exception as e:
+            logger.error(f"Write failed for '{dest_file}': {e}")
+            return ToolResult(success=False, result_text=f"Error al guardar '{clean_name}': {e}")
+

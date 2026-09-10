@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -29,7 +30,12 @@ class KokoIPCServer:
     Background daemon server exposing KokoAssistant Core API over local IPC socket/TCP.
     """
 
-    def __init__(self, host: str = DEFAULT_IPC_HOST, port: int = DEFAULT_IPC_PORT):
+    def __init__(
+        self,
+        host: str = DEFAULT_IPC_HOST,
+        port: int = DEFAULT_IPC_PORT,
+        orchestrator: Optional[KokoOrchestrator] = None
+    ):
         self.host = host
         self.port = port
         self.server: Optional[asyncio.Server] = None
@@ -37,20 +43,40 @@ class KokoIPCServer:
         # Lazy orchestrator — initialised once and reused.
         # play_audio=False: the daemon must NOT play TTS through speakers;
         # audio output is the responsibility of the UI layer.
-        self._orchestrator: Optional[KokoOrchestrator] = None
+        self._orchestrator: Optional[KokoOrchestrator] = orchestrator
         self._orchestrator_error: Optional[str] = None
-        self._init_orchestrator()
+        self.continuous_voice = None
+        self._last_voice_event: Optional[dict] = None
+        self._event_counter: int = 0
+        if self._orchestrator is None:
+            self._init_orchestrator()
+
+    def _handle_voice_event(self, event_data: dict):
+        self._event_counter += 1
+        event_data["id"] = self._event_counter
+        event_data["timestamp"] = time.time()
+        self._last_voice_event = event_data
+        logger.info(f"[IPC VoiceEvent #{self._event_counter}] {event_data.get('type')}: {event_data.get('query') or event_data.get('phrase')}")
 
     # ── Orchestrator init ──────────────────────────────────────────────────────
     def _init_orchestrator(self):
         """
-        Attempt to initialise the orchestrator.  If anything goes wrong we
-        store the error and keep serving — the server stays online and returns
-        descriptive error payloads instead of crashing entirely.
+        Attempt to initialise the orchestrator and background wakeword pipeline.
         """
         try:
             self._orchestrator = KokoOrchestrator(play_audio=False)
             logger.info("[IPC] KokoOrchestrator initialised successfully.")
+            try:
+                from koko.pipeline.continuous_voice import ContinuousVoicePipeline
+                self.continuous_voice = ContinuousVoicePipeline(
+                    orchestrator=self._orchestrator,
+                    on_event=self._handle_voice_event
+                )
+                self._orchestrator.continuous_voice = self.continuous_voice
+                self.continuous_voice.start()
+                logger.info("[IPC] Background Continuous Voice Wakeword Pipeline started.")
+            except Exception as cv_err:
+                logger.warning(f"[IPC] Could not start ContinuousVoicePipeline in background: {cv_err}")
         except Exception as e:
             self._orchestrator_error = str(e)
             logger.error(f"[IPC] KokoOrchestrator init failed: {e}")
@@ -150,9 +176,69 @@ class KokoIPCServer:
             elif url_path in ("/api/stt", "/stt"):
                 action = "stt"
                 payload = body.get("payload", body)
+            elif url_path in ("/api/macros", "/macros"):
+                action = "macros"
+                payload = body.get("payload", body)
+                payload["http_method"] = http_method
+            elif url_path in ("/api/sessions", "/sessions") or url_path.startswith("/api/sessions/") or url_path.startswith("/sessions/"):
+                action = "sessions"
+                payload = body.get("payload", body)
+                payload["http_method"] = http_method
+                payload["url_path"] = url_path
+            elif url_path in ("/api/wakewords", "/wakewords"):
+                action = "wakewords"
+                payload = body.get("payload", body)
+                payload["http_method"] = http_method
+            elif url_path in ("/api/extensions", "/extensions") or url_path.startswith("/api/extensions/") or url_path.startswith("/extensions/"):
+                action = "extensions"
+                payload = body.get("payload", body)
+                payload["http_method"] = http_method
+                payload["url_path"] = url_path
+            elif url_path in ("/api/calibrate_mic", "/calibrate_mic"):
+                action = "calibrate_mic"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/toggle_ultra_mode", "/toggle_ultra_mode"):
+                action = "toggle_ultra_mode"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/toggle_auto_ultra", "/toggle_auto_ultra"):
+                action = "toggle_auto_ultra"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/toggle_gaming_mode", "/toggle_gaming_mode"):
+                action = "toggle_gaming_mode"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/update_gaming_config", "/update_gaming_config"):
+                action = "update_gaming_config"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/toggle_wakeword_mode", "/toggle_wakeword_mode"):
+                action = "toggle_wakeword_mode"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/stop_audio", "/stop_audio", "/api/stop_tts", "/stop_tts"):
+                action = "stop_audio"
+                payload = {}
+            elif url_path in ("/api/cancel", "/cancel", "/api/abort", "/abort"):
+                action = "cancel"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/open_url", "/open_url"):
+                action = "open_url"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/profiles", "/profiles"):
+                action = "profiles"
+                payload = body.get("payload", body)
+                payload["http_method"] = http_method
+            elif url_path in ("/api/set_active_profile", "/set_active_profile"):
+                action = "set_active_profile"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/save_profile", "/save_profile"):
+                action = "save_profile"
+                payload = body.get("payload", body)
+            elif url_path in ("/api/delete_profile", "/delete_profile"):
+                action = "delete_profile"
+                payload = body.get("payload", body)
             elif url_path in ("/api/get_status", "/get_status", "/status"):
                 action = "get_status"
                 payload = {}
+
+
             elif url_path in ("/api/ping", "/ping"):
                 action = "ping"
                 payload = {}
@@ -164,14 +250,19 @@ class KokoIPCServer:
             # Execute action with timeout to prevent blocking asyncio loop
             response_data = await self._process_action_safe(action, payload)
 
-            # Strip the raw 'data' blob (may contain large web-search context) —
-            # the UI only needs result_text, status, debug_steps, transfer, and error.
+            # Strip large raw 'data' blob while preserving transfer and youtube_embed
             if isinstance(response_data, dict):
                 transfer_val = response_data.get("transfer") or (response_data.get("data") or {}).get("transfer")
+                youtube_embed_val = response_data.get("youtube_embed") or (response_data.get("data") or {}).get("youtube_embed")
+                popup_val = response_data.get("popup") or (response_data.get("data") or {}).get("popup")
                 if "data" in response_data:
                     response_data = {k: v for k, v in response_data.items() if k != "data"}
                 if transfer_val:
                     response_data["transfer"] = transfer_val
+                if youtube_embed_val:
+                    response_data["youtube_embed"] = youtube_embed_val
+                if popup_val:
+                    response_data["popup"] = popup_val
 
             json_bytes = json.dumps(response_data).encode("utf-8")
 
@@ -247,11 +338,16 @@ class KokoIPCServer:
                     res = self._orchestrator.process_user_input(user_text)
                     result_text = res.result_text if hasattr(res, "result_text") else str(res)
                     debug_steps = (res.data or {}).get("debug_steps", []) if hasattr(res, "data") and res.data else []
+                    res_data = getattr(res, "data", {}) or {}
 
                     return {
                         "status": "ok" if getattr(res, "success", True) else "error",
                         "result_text": result_text,
                         "debug_steps": debug_steps,
+                        "transfer": res_data.get("transfer"),
+                        "youtube_embed": res_data.get("youtube_embed"),
+                        "popup": res_data.get("popup"),
+                        "data": res_data,
                         "error": getattr(res, "error", None),
                     }
                 except Exception as mem_err:
@@ -260,22 +356,424 @@ class KokoIPCServer:
             # 2. Fallback: Subprocess runner
             return self._run_text_subprocess(user_text, verbosity)
 
+        elif action == "toggle_ultra_mode":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            enabled = payload.get("enabled", None)
+            new_state = self._orchestrator.toggle_ultra_mode(enabled)
+            return {
+                "status": "ok",
+                "ultra_mode": new_state,
+                "message": f"Modo Ultra {'activado' if new_state else 'desactivado'}"
+            }
+
+        elif action == "toggle_auto_ultra":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            enabled = payload.get("enabled", None)
+            new_state = self._orchestrator.toggle_auto_ultra(enabled)
+            return {
+                "status": "ok",
+                "auto_ultra": new_state,
+                "message": f"Auto-Ultra {'activado' if new_state else 'desactivado'}"
+            }
+
+        elif action == "macros":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            macro_mgr = self._orchestrator.macro_manager
+            http_m = payload.get("http_method", "GET")
+            sub_act = payload.get("action", "list" if http_m == "GET" else "create")
+
+            if http_m == "GET" or sub_act in ("list", "get_all"):
+                macros = [m.model_dump() for m in macro_mgr.list_macros()]
+                return {"status": "ok", "macros": macros}
+            elif http_m == "DELETE" or sub_act in ("delete", "remove"):
+                name = payload.get("name", "")
+                deleted = macro_mgr.delete_macro(name)
+                return {"status": "ok" if deleted else "error", "deleted": deleted}
+            elif sub_act in ("update", "edit", "modify"):
+                name = payload.get("name", "")
+                new_name = payload.get("new_name")
+                triggers = payload.get("triggers")
+                commands = payload.get("commands")
+                desc = payload.get("description")
+                enabled = payload.get("enabled")
+                macro = macro_mgr.update_macro(
+                    name=name,
+                    new_name=new_name,
+                    triggers=triggers,
+                    commands=commands,
+                    description=desc,
+                    enabled=enabled
+                )
+                if macro:
+                    return {"status": "ok", "macro": macro.model_dump()}
+                return {"status": "error", "error": f"Macro '{name}' not found"}
+            elif http_m == "POST" or sub_act in ("create", "add", "save"):
+                name = payload.get("name", "")
+                original_name = payload.get("original_name")
+                triggers = payload.get("triggers", [])
+                commands = payload.get("commands", [])
+                desc = payload.get("description", "")
+                if not name or not triggers or not commands:
+                    return {"status": "error", "error": "Missing required fields: name, triggers, commands"}
+                
+                # If renaming an existing macro
+                if original_name and original_name.lower().strip() != name.lower().strip():
+                    macro_mgr.delete_macro(original_name)
+
+                macro = macro_mgr.add_macro(name, triggers, commands, description=desc)
+                return {"status": "ok", "macro": macro.model_dump()}
+            return {"status": "error", "error": "Invalid macro operation"}
+
+        elif action == "sessions":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            sess_mgr = self._orchestrator.session_manager
+            http_m = payload.get("http_method", "GET")
+            sub_act = payload.get("action", "list" if http_m == "GET" else "create")
+            url_p = payload.get("url_path", "")
+
+            if "new" in url_p or sub_act in ("create", "new"):
+                title = payload.get("title")
+                sess = sess_mgr.create_session(title=title)
+                return {"status": "ok", "session": sess.model_dump(), "active_session_id": sess.id}
+            elif "restore" in url_p or sub_act in ("restore", "switch"):
+                sess_id = payload.get("session_id") or payload.get("id") or payload.get("query")
+                if sess_id:
+                    sess = sess_mgr.restore_session(sess_id) or sess_mgr.restore_session_by_date(sess_id)
+                    if sess:
+                        return {"status": "ok", "session": sess.model_dump(), "active_session_id": sess.id}
+                return {"status": "error", "error": "Session not found"}
+            elif http_m == "DELETE" or sub_act in ("delete", "remove"):
+                sess_id = payload.get("session_id") or payload.get("id") or url_p.split("/")[-1]
+                deleted = sess_mgr.delete_session(sess_id)
+                return {"status": "ok" if deleted else "error", "deleted": deleted}
+            else:
+                sessions = sess_mgr.list_sessions()
+                active_s = sess_mgr.get_active_session()
+                return {
+                    "status": "ok",
+                    "sessions": sessions,
+                    "active_session_id": active_s.id if active_s else None,
+                    "active_session": active_s.model_dump() if active_s else None
+                }
+
+        elif action in ("core_memory", "persistent_memory"):
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            sess_mgr = self._orchestrator.session_manager
+            http_m = payload.get("http_method", "GET")
+            if http_m == "POST" or "memory" in payload or "core_memory" in payload:
+                mem = payload.get("memory") if "memory" in payload else payload.get("core_memory", "")
+                sess_mgr.set_core_memory(mem)
+                return {"status": "ok", "core_memory": mem}
+            else:
+                mem = sess_mgr.get_core_memory()
+                return {"status": "ok", "core_memory": mem}
+
+        elif action == "wakewords":
+            from koko.core.wakeword import WakeWordListener
+            http_m = payload.get("http_method", "GET")
+            if http_m == "POST" or "wakewords" in payload:
+                new_w = payload.get("wakewords", [])
+                if isinstance(new_w, str):
+                    new_w = [w.strip() for w in new_w.split(",") if w.strip()]
+                WakeWordListener.save_custom_wakewords(new_w)
+                if self.continuous_voice and hasattr(self.continuous_voice, "wakeword_listener"):
+                    self.continuous_voice.wakeword_listener.set_custom_wakewords(new_w)
+                return {"status": "ok", "wakewords": new_w}
+            else:
+                wws = WakeWordListener._load_custom_wakewords()
+                return {"status": "ok", "wakewords": wws}
+
+        elif action == "extensions":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not available"}
+            ext_mgr = self._orchestrator.extension_manager
+            http_m = payload.get("http_method", "GET")
+            sub_act = payload.get("action", "list" if http_m == "GET" else "toggle")
+
+            if http_m == "GET" or sub_act in ("list", "get_all"):
+                return {"status": "ok", "extensions": ext_mgr.list_extensions()}
+
+            elif sub_act in ("toggle", "switch"):
+                ext_id = payload.get("id") or payload.get("extension_id")
+                enabled = payload.get("enabled")
+                if not ext_id:
+                    return {"status": "error", "error": "Missing extension_id"}
+                try:
+                    new_state = ext_mgr.toggle_extension(ext_id, enabled)
+                    return {"status": "ok", "enabled": new_state}
+                except Exception as err:
+                    return {"status": "error", "error": str(err)}
+
+            elif sub_act in ("configure", "save", "update"):
+                ext_id = payload.get("id") or payload.get("extension_id")
+                cfg = payload.get("config", {})
+                if not ext_id:
+                    return {"status": "error", "error": "Missing extension_id"}
+                try:
+                    updated = ext_mgr.configure_extension(ext_id, cfg)
+                    return {"status": "ok", "extension": updated}
+                except Exception as err:
+                    return {"status": "error", "error": str(err)}
+
+            elif sub_act in ("test", "ping", "check"):
+                ext_id = payload.get("id") or payload.get("extension_id")
+                if not ext_id:
+                    return {"status": "error", "error": "Missing extension_id"}
+                res = ext_mgr.test_extension(ext_id)
+                return {"status": "ok" if res.get("success") else "error", **res}
+
+        elif action == "calibrate_mic":
+            th = 30.0
+            if self._orchestrator and hasattr(self._orchestrator, "continuous_voice") and self._orchestrator.continuous_voice:
+                try:
+                    th = self._orchestrator.continuous_voice.calibrate_noise_floor()
+                except Exception:
+                    pass
+            return {"status": "ok", "threshold": th, "message": f"Micrófono calibrado a {th:.1f} RMS."}
+
+        elif action == "toggle_gaming_mode":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not initialised"}
+            enabled = payload.get("enabled") if "enabled" in payload else None
+            new_state = self._orchestrator.toggle_gaming_mode(enabled)
+            return {"status": "ok", "gaming_mode": new_state, "mode": "gaming" if new_state else "quality"}
+
+        elif action == "update_gaming_config":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not initialised"}
+            cfg = self._orchestrator.config
+            updated: dict = {}
+
+            if "stt_model_gaming" in payload:
+                val = str(payload["stt_model_gaming"]).strip()
+                valid = {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"}
+                if val not in valid:
+                    return {"status": "error", "error": f"Invalid stt_model_gaming '{val}'. Valid: {sorted(valid)}"}
+                cfg.gaming_mode.stt_model_gaming = val
+                updated["stt_model_gaming"] = val
+                # Hot-swap STT provider if currently in Gaming Mode
+                from koko.core.game_detector import AssistantMode
+                if self._orchestrator.current_mode == AssistantMode.GAMING:
+                    self._orchestrator.active_stt_provider = (
+                        self._orchestrator.provider_factory.get_stt_provider(AssistantMode.GAMING)
+                    )
+
+            # Persist to config.yaml
+            if updated:
+                try:
+                    import yaml
+                    from pathlib import Path
+                    config_path = Path("config.yaml")
+                    if config_path.exists():
+                        with open(config_path, "r", encoding="utf-8") as f:
+                            raw = yaml.safe_load(f) or {}
+                        raw.setdefault("gaming_mode", {})
+                        raw["gaming_mode"].update(updated)
+                        with open(config_path, "w", encoding="utf-8") as f:
+                            yaml.dump(raw, f, allow_unicode=True, sort_keys=False)
+                except Exception as e:
+                    logger.warning(f"[IPC] Could not persist gaming config to disk: {e}")
+
+        elif action == "update_assistant_config":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not initialised"}
+            cfg = self._orchestrator.config
+            updated: dict = {}
+
+            if "language" in payload:
+                lang = str(payload["language"]).strip().lower()
+                self._orchestrator.set_language(lang)
+                updated["language"] = lang
+
+            if "stt_model" in payload:
+                model = str(payload["stt_model"]).strip()
+                valid = {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"}
+                if model in valid:
+                    self._orchestrator.set_stt_model(model)
+                    updated["stt_model"] = model
+
+            if "verbosity" in payload:
+                verb = str(payload["verbosity"]).strip()
+                if verb in ("concise", "detailed"):
+                    cfg.assistant.verbosity = verb
+                    updated["verbosity"] = verb
+
+            if "fs_scope" in payload:
+                scope = str(payload["fs_scope"]).strip()
+                if scope in ("extended", "restricted"):
+                    cfg.filesystem.scope = scope
+                    updated["fs_scope"] = scope
+
+            # Persist to config.yaml if modified
+            if updated:
+                try:
+                    import yaml
+                    from pathlib import Path
+                    config_path = Path("config.yaml")
+                    if config_path.exists():
+                        with open(config_path, "r", encoding="utf-8") as f:
+                            raw = yaml.safe_load(f) or {}
+                        raw.setdefault("assistant", {})
+                        raw.setdefault("providers", {})
+                        raw.setdefault("filesystem", {})
+                        if "language" in updated:
+                            raw["assistant"]["language"] = updated["language"]
+                        if "verbosity" in updated:
+                            raw["assistant"]["verbosity"] = updated["verbosity"]
+                        if "stt_model" in updated:
+                            raw["providers"]["stt_model"] = updated["stt_model"]
+                        if "fs_scope" in updated:
+                            raw["filesystem"]["scope"] = updated["fs_scope"]
+                        with open(config_path, "w", encoding="utf-8") as f:
+                            yaml.dump(raw, f, allow_unicode=True, sort_keys=False)
+                except Exception as e:
+                    logger.warning(f"[IPC] Could not persist assistant config to disk: {e}")
+
+            return {"status": "ok", "updated": updated}
+
+        elif action == "toggle_wakeword_mode":
+            if self._orchestrator is None:
+                return {"status": "error", "error": "Orchestrator not initialised"}
+            enabled = payload.get("enabled") if "enabled" in payload else None
+            new_state = self._orchestrator.toggle_wakeword_mode(enabled)
+            return {"status": "ok", "wakeword_mode": new_state}
+
+        elif action == "stop_audio":
+            from koko.utils.audio import AudioPlayer
+            AudioPlayer.stop()
+            if self.continuous_voice:
+                self.continuous_voice.is_speaking = False
+            return {"status": "ok", "message": "Audio playback stopped."}
+
+        elif action in ("cancel", "abort"):
+            from koko.utils.audio import AudioPlayer
+            AudioPlayer.stop()
+            if self.continuous_voice:
+                self.continuous_voice.is_speaking = False
+                self.continuous_voice.awaiting_followup = False
+            logger.info("[IPC] Command cancelled by user.")
+            return {"status": "ok", "message": "Comando cancelado por el usuario."}
+
+        elif action == "get_voice_event":
+            return {"status": "ok", "last_voice_event": self._last_voice_event}
+
+
+        elif action == "profiles":
+            if self._orchestrator is None:
+                from koko.core.profile_manager import get_profile_manager
+                pm = get_profile_manager()
+            else:
+                pm = self._orchestrator.profile_manager
+            profs = [p.model_dump() for p in pm.list_profiles()]
+            active = pm.get_active_profile().model_dump()
+            return {"status": "ok", "profiles": profs, "active_profile": active}
+
+        elif action == "set_active_profile":
+            pid = payload.get("id") or payload.get("profile_id")
+            if not pid:
+                return {"status": "error", "error": "Missing profile_id"}
+            if self._orchestrator is None:
+                from koko.core.profile_manager import get_profile_manager
+                pm = get_profile_manager()
+            else:
+                pm = self._orchestrator.profile_manager
+            target = pm.set_active_profile(str(pid))
+            if not target:
+                return {"status": "error", "error": f"Profile '{pid}' not found"}
+            if self._orchestrator:
+                self._orchestrator.persona.name = target.name
+            return {"status": "ok", "active_profile": target.model_dump()}
+
+        elif action == "save_profile":
+            p_data = payload.get("profile") if "profile" in payload else payload
+            if not isinstance(p_data, dict):
+                return {"status": "error", "error": "Invalid profile payload"}
+            if self._orchestrator is None:
+                from koko.core.profile_manager import get_profile_manager
+                pm = get_profile_manager()
+            else:
+                pm = self._orchestrator.profile_manager
+            saved = pm.save_profile(p_data)
+            return {"status": "ok", "profile": saved.model_dump()}
+
+        elif action == "delete_profile":
+            pid = payload.get("id") or payload.get("profile_id")
+            if not pid:
+                return {"status": "error", "error": "Missing profile_id"}
+            if self._orchestrator is None:
+                from koko.core.profile_manager import get_profile_manager
+                pm = get_profile_manager()
+            else:
+                pm = self._orchestrator.profile_manager
+            ok = pm.delete_profile(str(pid))
+            if not ok:
+                return {"status": "error", "error": "Could not delete profile (cannot delete last remaining profile or not found)"}
+            return {"status": "ok", "deleted": True}
+
         elif action == "get_status":
             if self._orchestrator is None:
                 return {
                     "status": "error",
                     "mode": "unavailable",
+                    "ultra_mode": False,
+                    "auto_ultra": True,
+                    "gaming_mode": False,
+                    "wakeword_mode": False,
                     "error": self._orchestrator_error or "Orchestrator not initialised",
+                    "last_voice_event": self._last_voice_event,
+                    "audio_telemetry": {},
                 }
             mode = self._orchestrator.game_detector.check_mode()
             summary = self._orchestrator.telemetry.get_summary()
+            macros = [m.model_dump() for m in self._orchestrator.macro_manager.list_macros()]
+            audio_tel = getattr(self.continuous_voice, "live_telemetry", {}) if self.continuous_voice else {}
+            core_mem = self._orchestrator.session_manager.get_core_memory()
+            active_prof = self._orchestrator.profile_manager.get_active_profile().model_dump()
+            all_profs = [p.model_dump() for p in self._orchestrator.profile_manager.list_profiles()]
             return {
                 "status": "ok",
                 "mode": mode.value,
+                "ultra_mode": self._orchestrator.ultra_mode,
+                "auto_ultra": getattr(self._orchestrator, "auto_ultra", True),
+                "gaming_mode": mode.value == "gaming",
+                "language": getattr(self._orchestrator.config.assistant, "language", "es"),
+                "stt_model": getattr(self._orchestrator.config.providers, "stt_model", "medium"),
+                "verbosity": getattr(self._orchestrator.config.assistant, "verbosity", "concise"),
+                "fs_scope": getattr(self._orchestrator.config.filesystem, "scope", "extended"),
+                "stt_model_gaming": getattr(self._orchestrator.config.gaming_mode, "stt_model_gaming", "small"),
+                "wakeword_mode": getattr(self._orchestrator, "wakeword_mode", False),
                 "telemetry": summary,
+                "macros_count": len(macros),
+                "macros": macros,
+                "core_memory": core_mem,
+                "active_profile": active_prof,
+                "profiles": all_profs,
+                "last_voice_event": self._last_voice_event,
+                "audio_telemetry": audio_tel,
             }
 
+        elif action == "open_url":
+            raw_url = str(payload.get("url", "")).strip()
+            if not raw_url:
+                return {"status": "error", "error": "No URL provided"}
+            if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+                raw_url = "https://" + raw_url
+            try:
+                import webbrowser
+                webbrowser.open(raw_url)
+                logger.info(f"[IPC] Opened external URL: {raw_url}")
+                return {"status": "ok", "url": raw_url}
+            except Exception as e:
+                logger.error(f"[IPC] Failed to open URL '{raw_url}': {e}")
+                return {"status": "error", "error": str(e)}
+
         return {"status": "error", "error": f"Unknown action '{action}'"}
+
 
     # ── subprocess runner — delegates to run.py --text ────────────────────────
     def _run_text_subprocess(self, text: str, verbosity: Optional[str] = None) -> dict:
@@ -422,20 +920,75 @@ class KokoIPCServer:
 
         try:
             audio_bytes = base64.b64decode(audio_b64)
-            recognizer = sr.Recognizer()
-            with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
-                audio_data = recognizer.record(source)
+            if not audio_bytes or len(audio_bytes) < 100:
+                return {"status": "ok", "text": "", "warning": "Audio payload too small"}
 
-            # Recognize speech using Google Free STT Web API in Spanish
-            text = recognizer.recognize_google(audio_data, language="es-ES")
-            logger.info(f"[IPC STT] Recognized text: '{text}'")
-            return {"status": "ok", "text": text}
-        except sr.UnknownValueError:
-            logger.warning("[IPC STT] Could not understand audio")
-            return {"status": "ok", "text": "", "warning": "Audio not clear"}
-        except sr.RequestError as e:
-            logger.error(f"[IPC STT] Speech API request error: {e}")
-            return {"status": "error", "error": f"STT API error: {e}"}
+            # Determine target STT transcription language
+            lang = payload.get("language")
+            if not lang and self._orchestrator and hasattr(self._orchestrator.config, "assistant"):
+                lang = getattr(self._orchestrator.config.assistant, "language", "es")
+            if not lang:
+                lang = "es"
+
+            # 1. Primary STT: Use orchestrator's active STT provider (Groq Whisper or Local Faster-Whisper)
+            try:
+                if self._orchestrator and hasattr(self._orchestrator, "active_stt_provider"):
+                    stt = self._orchestrator.active_stt_provider
+                    import inspect
+                    sig_params = inspect.signature(stt.transcribe).parameters
+                    stt_kwargs = {}
+                    if "language" in sig_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()):
+                        stt_kwargs["language"] = lang
+                    try:
+                        text = stt.transcribe(audio_bytes, **stt_kwargs)
+                    except TypeError:
+                        text = stt.transcribe(audio_bytes)
+                    if text and text.strip():
+                        logger.info(f"[IPC STT] Recognized text ({lang}): '{text}'")
+                        return {"status": "ok", "text": text.strip(), "language": lang}
+                    else:
+                        logger.info(f"[IPC STT] Primary STT returned empty transcription for ({lang})")
+            except Exception as stt_err:
+                logger.warning(f"[IPC STT] Primary STT failed: {stt_err}, trying direct Groq/Google fallback")
+
+            # 2. Fallback: Direct Groq Whisper
+            try:
+                from koko.providers.groq_provider import GroqSTTProvider
+                groq_stt = GroqSTTProvider()
+                if groq_stt._client:
+                    text = groq_stt.transcribe(audio_bytes, language=lang)
+                    if text and text.strip():
+                        logger.info(f"[IPC STT Groq] Recognized text ({lang}): '{text}'")
+                        return {"status": "ok", "text": text.strip(), "language": lang}
+            except Exception as groq_err:
+                logger.warning(f"[IPC STT] Groq fallback failed: {groq_err}")
+
+            # 3. Fallback: Google Free STT Web API
+            try:
+                recognizer = sr.Recognizer()
+                with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+                    audio_data = recognizer.record(source)
+                google_lang_map = {
+                    "es": "es-ES", "en": "en-US", "fr": "fr-FR", "de": "de-DE",
+                    "it": "it-IT", "pt": "pt-PT", "ca": "ca-ES", "gl": "gl-ES",
+                    "eu": "eu-ES", "ja": "ja-JP", "zh": "zh-CN", "ru": "ru-RU",
+                    "ar": "ar-SA", "hi": "hi-IN", "nl": "nl-NL", "pl": "pl-PL",
+                    "sv": "sv-SE", "tr": "tr-TR", "uk": "uk-UA", "el": "el-GR",
+                    "he": "he-IL", "ro": "ro-RO", "cs": "cs-CZ", "hu": "hu-HU",
+                    "da": "da-DK", "fi": "fi-FI", "no": "nb-NO", "id": "id-ID",
+                    "vi": "vi-VN", "th": "th-TH"
+                }
+                g_lang = google_lang_map.get((lang or "es").lower(), "es-ES")
+                text = recognizer.recognize_google(audio_data, language=g_lang)
+                logger.info(f"[IPC STT Google] Recognized text ({g_lang}): '{text}'")
+                return {"status": "ok", "text": text, "language": lang}
+            except sr.UnknownValueError:
+                logger.warning("[IPC STT] Google could not understand audio")
+                return {"status": "ok", "text": "", "warning": "Audio not clear"}
+            except sr.RequestError as e:
+                logger.error(f"[IPC STT] Google Speech API request error: {e}")
+                return {"status": "error", "error": f"STT API error: {e}"}
+
         except Exception as e:
             logger.error(f"[IPC STT] Error decoding/transcribing audio: {e}")
             return {"status": "error", "error": str(e)}

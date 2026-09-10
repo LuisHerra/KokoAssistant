@@ -101,6 +101,12 @@ class YouTubeTool(BaseTool):
                 or "último" in query.lower()
                 or action in ("latest_video", "play_latest")
             )
+            is_trailer = (
+                params.get("trailer", False)
+                or "trailer" in query.lower()
+                or "tráiler" in query.lower()
+                or action in ("trailer", "play_trailer")
+            )
 
             if not search_term:
                 home_url = "https://www.youtube.com"
@@ -108,22 +114,50 @@ class YouTubeTool(BaseTool):
                 msg = "Abriendo YouTube." if lang != "en" else "Opening YouTube."
                 return ToolResult(success=True, result_text=msg, data={"url": home_url})
 
-            is_trailer = any(w in search_term.lower() for w in ["trailer", "tráiler", "teaser", "avance", "trailers"])
-
+            clean_low = search_term.lower()
+            is_mood_music = any(w in clean_low for w in ("animar", "animarme", "levantar el animo", "levantar el ánimo", "triston", "tristón", "triste", "desanimado", "subir el animo", "subir el ánimo", "animarse", "alegrarme", "alegrarse"))
+            
             if is_latest:
                 video_search_query = f"{search_term} ultimo video"
             elif is_trailer and not any(w in search_term.lower() for w in ["oficial", "official"]):
                 video_search_query = f"{search_term} trailer oficial"
+            elif is_mood_music:
+                video_search_query = "musica positiva y alegre para animarse"
             else:
                 video_search_query = search_term
 
             # Resolve top video with official ranking & clickbait filtering
             video_info = self._find_top_video_ranked(video_search_query, is_trailer=is_trailer)
+
+            # Check if YouTube embed extension is active
+            is_embed_enabled = True
+            try:
+                from koko.extensions.manager import ExtensionManager
+                em = ExtensionManager()
+                yt_ext = em.get_extension("youtube")
+                if yt_ext is not None:
+                    is_embed_enabled = yt_ext.enabled
+            except Exception as e:
+                logger.debug(f"[YouTubeTool] ExtensionManager query: {e}")
+
+            force_browser = (
+                params.get("open_browser", False)
+                or (not is_embed_enabled)
+                or any(w in query.lower() for w in ["en chrome", "en el navegador", "en navegador", "en edge", "en google", "abrir en google", "abrir en navegador"])
+            )
+
             if video_info and video_info.get("url"):
                 video_url = video_info["url"]
                 title = video_info.get("title", search_term)
-                logger.info(f"[YouTubeTool] Found top ranked video '{title}' -> {video_url}")
-                _open_in_chrome_or_browser(video_url)
+                channel_name = video_info.get("channel", "YouTube")
+                logger.info(f"[YouTubeTool] Found top ranked video '{title}' -> {video_url} (embed={is_embed_enabled}, force_browser={force_browser})")
+
+                vid_match = re.search(r'(?:v=|\/embed\/|\/watch\?v=|youtu\.be\/|\/v\/)([a-zA-Z0-9_-]{11})', video_url)
+                video_id = vid_match.group(1) if vid_match else None
+                embed_url = f"https://www.youtube-nocookie.com/embed/{video_id}?autoplay=1" if video_id else video_url
+
+                if force_browser:
+                    _open_in_chrome_or_browser(video_url)
 
                 if is_latest:
                     msg = (f"Reproduciendo el último video de '{search_term}': '{title}'."
@@ -131,14 +165,44 @@ class YouTubeTool(BaseTool):
                 else:
                     msg = (f"Reproduciendo '{title}' en YouTube."
                            if lang != "en" else f"Playing '{title}' on YouTube.")
-                return ToolResult(success=True, result_text=msg, data={"url": video_url, "title": title})
+
+                embed_data = {
+                    "videoId": video_id,
+                    "embedUrl": embed_url,
+                    "title": title,
+                    "channel": channel_name,
+                    "url": video_url
+                } if video_id else None
+
+                return ToolResult(
+                    success=True,
+                    result_text=msg,
+                    data={
+                        "url": video_url,
+                        "embed_url": embed_url,
+                        "video_id": video_id,
+                        "title": title,
+                        "channel": channel_name,
+                        "popup": "youtube",
+                        "youtube_embed": embed_data,
+                    }
+                )
             else:
                 encoded = urllib.parse.quote(video_search_query)
                 search_url = f"https://www.youtube.com/results?search_query={encoded}"
-                _open_in_chrome_or_browser(search_url)
+                if force_browser:
+                    _open_in_chrome_or_browser(search_url)
                 msg = (f"Buscando '{video_search_query}' en YouTube."
                        if lang != "en" else f"Searching for '{video_search_query}' on YouTube.")
-                return ToolResult(success=True, result_text=msg, data={"url": search_url})
+                return ToolResult(
+                    success=True,
+                    result_text=msg,
+                    data={
+                        "url": search_url,
+                        "title": f"Búsqueda: {video_search_query}",
+                        "popup": "youtube"
+                    }
+                )
 
     # ── Native Scrapers with Relevance Scoring ─────────────────────────────────
     def _find_top_video_ranked(self, query: str, is_trailer: bool = False) -> Optional[Dict[str, str]]:

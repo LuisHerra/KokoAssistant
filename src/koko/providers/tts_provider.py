@@ -20,6 +20,10 @@ VOICE_MAP_MALE = {
     "pt": "pt-PT-DuarteNeural",
     "it": "it-IT-DiegoNeural",
     "ja": "ja-JP-KeitaNeural",
+    "ca": "ca-ES-EnricNeural",
+    "zh": "zh-CN-YunxiNeural",
+    "ko": "ko-KR-InJoonNeural",
+    "ru": "ru-RU-DmitryNeural",
 }
 
 VOICE_MAP_FEMALE = {
@@ -30,6 +34,10 @@ VOICE_MAP_FEMALE = {
     "pt": "pt-PT-RaquelNeural",
     "it": "it-IT-ElsaNeural",
     "ja": "ja-JP-NanamiNeural",
+    "ca": "ca-ES-JoanaNeural",
+    "zh": "zh-CN-XiaoxiaoNeural",
+    "ko": "ko-KR-SunHiNeural",
+    "ru": "ru-RU-SvetlanaNeural",
 }
 
 FEMALE_VOICES = {
@@ -40,6 +48,16 @@ FEMALE_VOICES = {
     "en-US-EmmaNeural",
     "en-US-AvaNeural",
     "es-ES-XimenaNeural",
+    "fr-FR-DeniseNeural",
+    "fr-CA-SylvieNeural",
+    "de-DE-KatjaNeural",
+    "it-IT-ElsaNeural",
+    "pt-PT-RaquelNeural",
+    "ca-ES-JoanaNeural",
+    "ja-JP-NanamiNeural",
+    "zh-CN-XiaoxiaoNeural",
+    "ko-KR-SunHiNeural",
+    "ru-RU-SvetlanaNeural",
 }
 
 
@@ -83,6 +101,37 @@ def adapt_voice_to_language(selected_voice: Optional[str], text: str) -> str:
         return v_map.get(text_lang, selected_voice)
 
 
+def clean_tts_text(text: str) -> str:
+    """Strips emojis and markdown syntax (*, _, #, `, ~, >, list bullets, XML tags, URLs)."""
+    if not text:
+        return ""
+    import re
+    # 1. HTML/XML tags (e.g. <email_1>, </email_1>)
+    t = re.sub(r'</?[a-zA-Z0-9_\-]+[^>]*>', ' ', text)
+    # 2. Markdown links: [anchor text](url) -> anchor text
+    t = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', t)
+    # 3. URLs
+    t = re.sub(r'https?://\S+', '', t)
+    t = re.sub(r'\bwww\.\S+', '', t)
+    # 4. Fenced code
+    t = re.sub(r'```[\s\S]*?```', '', t)
+    # 5. Inline code
+    t = re.sub(r'`([^`]+)`', r'\1', t)
+    # 6. Bold / Italic / Strikethrough
+    t = re.sub(r'\*\*(.+?)\*\*', r'\1', t)
+    t = re.sub(r'__(.+?)__', r'\1', t)
+    t = re.sub(r'\*(.+?)\*', r'\1', t)
+    t = re.sub(r'_(.+?)_', r'\1', t)
+    t = re.sub(r'~~(.+?)~~', r'\1', t)
+    # 7. List bullets and headers
+    t = re.sub(r'(?m)^[\s*\-•+]+', '', t)
+    t = re.sub(r'(?m)^\s*\d+[\.\)]\s*', '', t)
+    t = re.sub(r'(?m)^#+\s*', '', t)
+    # 8. Stray symbols
+    t = re.sub(r'[*_~`#>|\[\]]', ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
 class EdgeTTSProvider(BaseTTSProvider):
     """
     TTS Provider using Edge-TTS neural voices.
@@ -98,20 +147,22 @@ class EdgeTTSProvider(BaseTTSProvider):
         Yields neural audio bytes chunk by chunk (sentence by sentence)
         for instant streamed voice playback.
         """
-        if not text or not text.strip():
+        cleaned = clean_tts_text(text)
+        if not cleaned:
             return
 
         import re
         # Valid Python fixed-width look-behind: split on !?;\n or dot followed by capital letter
         split_pattern = r'(?:(?<=[!?;\n])\s+|(?<=\.)\s+(?=[A-Z¿¡ÁÉÍÓÚ]))'
-        sentences = [s.strip() for s in re.split(split_pattern, text) if s.strip()]
+        sentences = [s.strip() for s in re.split(split_pattern, cleaned) if s.strip()]
         if not sentences:
-            sentences = [text.strip()]
+            sentences = [cleaned]
 
         for sentence in sentences:
             wav_bytes = self.synthesize(sentence, voice=voice)
             if wav_bytes:
                 yield wav_bytes
+
 
     def _pyttsx3_fallback(self, text: str) -> bytes:
         """
