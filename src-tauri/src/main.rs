@@ -16,6 +16,68 @@ fn is_daemon_running() -> bool {
     .is_ok()
 }
 
+/// Minimal HTTP request to the daemon (no external dependencies). Returns the body.
+fn daemon_http(method: &str, path: &str, token: Option<&str>) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut s = TcpStream::connect_timeout(&"127.0.0.1:8765".parse().ok()?, Duration::from_millis(500)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).ok()?;
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out.split("\r\n\r\n").nth(1).map(|b| b.to_string())
+}
+
+/// Newest mtime of src/koko/**/*.py (in seconds), to compare with the running daemon's.
+fn local_code_stamp(root: &PathBuf) -> f64 {
+    fn walk(dir: &std::path::Path, best: &mut f64) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p.file_name().map_or(false, |n| n == "__pycache__") { continue; }
+                    walk(&p, best);
+                } else if p.extension().map_or(false, |x| x == "py") {
+                    if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                        if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                            *best = best.max(d.as_secs_f64());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut best = 0.0;
+    walk(&root.join("src").join("koko"), &mut best);
+    best
+}
+
+/// If the running daemon has older code than the files (e.g. after editing Python
+/// with `tauri:dev` open), we ask it to shut down so we can start it fresh.
+fn restart_daemon_if_outdated() -> bool {
+    let root = resolve_project_root();
+    let local = local_code_stamp(&root);
+    let running = daemon_http("GET", "/api/ping", None)
+        .and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("code_stamp").and_then(|x| x.as_f64()))
+        .unwrap_or(0.0); // old daemon without a stamp → consider it outdated
+    if local <= running + 1.0 {
+        return false;
+    }
+    println!("[KokoTauri] Daemon has outdated code (stamp {running:.0} < {local:.0}). Restarting...");
+    let token = ipc_token();
+    let _ = daemon_http("POST", "/api/shutdown", token.as_deref());
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(200));
+        if !is_daemon_running() {
+            return true;
+        }
+    }
+    eprintln!("[KokoTauri] The previous daemon didn't shut down (another version without /api/shutdown?). Close it by hand.");
+    false
+}
+
 /// Resolve the path to the Python executable — prefers the project venv.
 fn python_exe(project_root: &PathBuf) -> String {
     let venv_candidates = [
@@ -271,6 +333,9 @@ fn exit_app(app: tauri::AppHandle) {
 fn main() {
     // Auto-start daemon if not already running
     let daemon: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    if is_daemon_running() {
+        restart_daemon_if_outdated();
+    }
     if !is_daemon_running() {
         *daemon.lock().unwrap() = spawn_daemon();
     } else {

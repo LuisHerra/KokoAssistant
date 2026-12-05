@@ -76,6 +76,8 @@ export interface ProcessInputResponse {
   popup?: string;
   /** Dangerous action pending confirmation (see confirmAction). */
   confirmation?: PendingConfirmation;
+  /** Map to draw in the island (maps plugin). */
+  map?: import('../island/MapView').MapData;
   error?: string;
 }
 

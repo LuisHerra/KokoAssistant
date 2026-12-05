@@ -485,6 +485,24 @@ class KokoOrchestrator:
                 self.speak(res.result_text)
             return ToolResult(success=res.success, result_text=res.result_text, data=data, error=res.error)
 
+        # ── 1.3 Maps in the island: "¿cómo llego a X?", "¿dónde hay una farmacia cerca?"
+        maps_ext = self.extension_manager.get_extension("maps_island")
+        if maps_ext and maps_ext.enabled:
+            from koko.integrations.maps import build_map, parse_map_request
+            mreq = parse_map_request(user_text)
+            if mreq:
+                try:
+                    built = build_map(mreq, home=(maps_ext.config or {}).get("home", ""))
+                    first_line = built["text"].split("\n")[0].replace("**", "")
+                    self.speak(first_line)
+                    self.session_manager.add_turn(user_text, first_line, intent="maps")
+                    return ToolResult(success=True, result_text=built["text"],
+                                      data={"map": built["map"], "intent": "maps", "debug_steps": debug_steps})
+                except ValueError as e:
+                    return ToolResult(success=False, result_text=str(e), data={"intent": "maps"})
+                except Exception as e:
+                    logger.warning(f"[Maps] failed: {e}")  # no network: carry on with the normal flow
+
         # ── 1.5 Clipboard / selection context injection ───────────────────────
         # Priority 1: Hotkey-triggered pending context (Ctrl+Alt+K)
         # Priority 2: Deictic / enclitic references ("esto", "el texto seleccionado", "resúmelo", ...)

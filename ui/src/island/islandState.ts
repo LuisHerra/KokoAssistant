@@ -18,6 +18,7 @@ export type IslandState =
   | { kind: 'thinking'; steps: string[]; working: boolean; title?: string; background?: boolean }
   | { kind: 'answer'; text: string; query?: string; youtube?: { embedUrl: string; title: string } }
   | { kind: 'panel'; tab: import('./panel').PanelTab }
+  | { kind: 'map'; map: import('./MapView').MapData; text?: string; query?: string }
   | { kind: 'music'; track: Track; playing: boolean }
   | { kind: 'done'; label: string; status?: 'running' | 'done' | 'failed' }
   | { kind: 'danger'; title: string; detail: string; confirmLabel?: string; /** id from the daemon (confirm_action) */ confirmationId?: string }
@@ -46,6 +47,8 @@ export function sizeFor(s: IslandState): { w: number; h: number } {
         const code = (s.text.match(/```/g)?.length ?? 0) / 2;
         return { w: 520, h: Math.min(380, Math.max(132, 92 + lines * 20 + code * 16)) };
       }
+    case 'map':
+      return { w: 560, h: 400 };
     case 'panel':
       return { w: 620, h: 460 };
     case 'music':

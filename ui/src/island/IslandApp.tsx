@@ -20,6 +20,7 @@ import {
 } from './views';
 import { KokoApiService, type FileTransferData, type PendingConfirmation, type YouTubeEmbedData } from '../services/kokoApi';
 import { PanelView } from './panel';
+import { MapView, type MapData } from './MapView';
 import { prefs, pushHistory, cancelBackgroundTask, isSpeaking, setClaudeBusy, mediaControl, type BackgroundTask, setIslandWindowVisible, speak, useNowPlaying, stopSpeaking, useDaemon, usePrefs } from './runtime';
 import './island.css';
 
@@ -168,6 +169,11 @@ export default function IslandApp() {
       ['Peligro', () => go({ kind: 'danger', title: '¿Borrar 12 archivos de Descargas?', detail: 'Irán a la papelera. Podrás recuperarlos.', confirmLabel: 'Borrar' })],
       ['Ajustes', () => go({ kind: 'quick' })],
       ['Gaming', () => go({ kind: 'sleep' })],
+      ['Mapa', () => go({ kind: 'map', text: '**Estación de Atocha** · 42 min andando (3,4 km)', map: {
+        center: { lat: 40.4074, lon: -3.6902 }, zoom: 14, title: 'Estación de Atocha', url: 'https://www.google.com/maps',
+        markers: [{ lat: 40.4169, lon: -3.7035, kind: 'origin', name: 'Puerta del Sol' }, { lat: 40.4074, lon: -3.6902, kind: 'dest', name: 'Estación de Atocha' }],
+        route: { mode: 'foot', distance_m: 3400, duration_s: 2520, geometry: { type: 'LineString', coordinates: [[-3.7035, 40.4169], [-3.7008, 40.4155], [-3.6980, 40.4129], [-3.6945, 40.4101], [-3.6920, 40.4086], [-3.6902, 40.4074]] } },
+      } })],
       ['Claude Code', () => { setClaudeBusy(true); go({ kind: 'thinking', title: 'Claude Code · KokoMusic', background: true, working: true, steps: ['Leyendo login.ts', 'Editando login.ts', 'Ejecutando: npm test'] }); }],
     ],
     [go, music, trackIdx],
@@ -181,7 +187,7 @@ export default function IslandApp() {
   // Shows the result of a query (typed or spoken) in the island and speaks it
   const showResult = useCallback((query: string, r: {
     result_text?: string; status?: string; confirmation?: PendingConfirmation;
-    youtube?: YouTubeEmbedData; transfer?: FileTransferData;
+    youtube?: YouTubeEmbedData; transfer?: FileTransferData; map?: MapData;
   }) => {
     if (r.confirmation) {
       setState({ kind: 'danger', title: r.confirmation.title, detail: r.confirmation.detail,
@@ -190,6 +196,11 @@ export default function IslandApp() {
     }
     const text = r.result_text || (r.status === 'ok' ? 'Hecho.' : 'No he podido hacerlo.');
     pushHistory(query, text);
+    if (r.map) {
+      setState({ kind: 'map', map: r.map, text, query });
+      speak(text.split('\n')[0].replace(/\*\*/g, ''));
+      return;
+    }
     if (r.transfer && r.transfer.status === 'success') {
       const verb = { copy: 'Copiado', move: 'Movido', delete: 'Borrado', rename: 'Renombrado' }[r.transfer.op];
       setState({ kind: 'done', label: `${verb}: ${r.transfer.fileName}`.slice(0, 60), status: 'done' });
@@ -342,6 +353,7 @@ export default function IslandApp() {
   let view: JSX.Element;
   switch (state.kind) {
     case 'idle': view = <IdleView online={online} mini />; break;
+    case 'map': view = <MapView map={state.map} text={state.text} onClose={() => setState({ kind: 'idle' })} />; break;
     case 'panel': view = <PanelView tab={state.tab} onTab={(t) => setState({ kind: 'panel', tab: t })} onRun={submit} onClose={() => setState({ kind: 'idle' })} />; break;
     case 'compose': {
       const live = liveTrackRef.current;
@@ -472,18 +484,15 @@ export default function IslandApp() {
         </div>
         <div className="island-static" style={{ opacity: compact ? 1 : 0, background: staticBg(isMusic ? colors : aurora) }} />
         <div className="island-veil" />
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={viewKey(state)}
-            className="island-content"
-            style={{ paddingLeft: SHOULDER + 14, paddingRight: SHOULDER + 14 }}
-            initial={{ opacity: 0, filter: 'blur(6px)', y: -4 }}
-            animate={{ opacity: 1, filter: 'blur(0px)', y: 0, transition: { delay: 0.08, duration: 0.22 } }}
-            exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.12 } }}
-          >
-            {view}
-          </motion.div>
-        </AnimatePresence>
+        {/* Entrance in CSS (not JS): it always finishes even if WebView2 slows down
+            the window's requestAnimationFrame because it's in the background. */}
+        <div
+          key={viewKey(state)}
+          className="island-content island-content-enter"
+          style={{ paddingLeft: SHOULDER + 14, paddingRight: SHOULDER + 14 }}
+        >
+          {view}
+        </div>
       </motion.div>
 
       {demo && (

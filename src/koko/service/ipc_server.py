@@ -18,6 +18,18 @@ from koko.service import ipc_auth
 
 logger = logging.getLogger(__name__)
 
+def _code_stamp() -> float:
+    """Newest mtime of the koko package's .py files: lets Tauri detect a daemon
+    running old code (after changes) and restart it."""
+    pkg = Path(__file__).resolve().parents[1]
+    try:
+        return max(p.stat().st_mtime for p in pkg.rglob("*.py"))
+    except ValueError:
+        return 0.0
+
+
+CODE_STAMP = _code_stamp()
+
 DEFAULT_IPC_HOST = "127.0.0.1"
 DEFAULT_IPC_PORT = 8765
 
@@ -273,6 +285,9 @@ class KokoIPCServer:
             elif url_path in ("/api/confirm_action", "/confirm_action"):
                 action = "confirm_action"
                 payload = body.get("payload", body)
+            elif url_path in ("/api/shutdown", "/shutdown"):
+                action = "shutdown"
+                payload = {}
             elif url_path in ("/api/ping", "/ping"):
                 action = "ping"
                 payload = {}
@@ -295,10 +310,13 @@ class KokoIPCServer:
                 youtube_embed_val = response_data.get("youtube_embed") or (response_data.get("data") or {}).get("youtube_embed")
                 popup_val = response_data.get("popup") or (response_data.get("data") or {}).get("popup")
                 confirmation_val = response_data.get("confirmation") or (response_data.get("data") or {}).get("confirmation")
+                map_val = response_data.get("map") or (response_data.get("data") or {}).get("map")
                 if "data" in response_data:
                     response_data = {k: v for k, v in response_data.items() if k != "data"}
                 if confirmation_val:
                     response_data["confirmation"] = confirmation_val
+                if map_val:
+                    response_data["map"] = map_val
                 if transfer_val:
                     response_data["transfer"] = transfer_val
                 if youtube_embed_val:
@@ -370,7 +388,14 @@ class KokoIPCServer:
     # ── Action dispatch ────────────────────────────────────────────────────────
     def _process_action(self, action: str, payload: dict) -> dict:
         if action == "ping":
-            return {"status": "ok", "message": "pong"}
+            return {"status": "ok", "message": "pong", "code_stamp": CODE_STAMP}
+
+        elif action == "shutdown":
+            # Restart requested by Tauri (outdated code). Requires the token like any action except ping.
+            import threading
+            logger.info("[IPC] Shutdown requested (restart with new code).")
+            threading.Timer(0.3, lambda: os._exit(0)).start()
+            return {"status": "ok", "message": "bye"}
 
         elif action == "confirm_action":
             # Resolves a dangerous action left pending by process_input
@@ -416,6 +441,7 @@ class KokoIPCServer:
                         "youtube_embed": res_data.get("youtube_embed"),
                         "popup": res_data.get("popup"),
                         "confirmation": res_data.get("confirmation"),
+                        "map": res_data.get("map"),
                         "data": res_data,
                         "error": getattr(res, "error", None),
                     }

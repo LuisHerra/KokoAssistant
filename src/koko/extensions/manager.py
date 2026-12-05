@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from koko.extensions.base import BaseExtension
 from koko.extensions.calendar_extension import CalendarExtension
 from koko.extensions.claude_code_extension import ClaudeCodeExtension
+from koko.extensions.maps_extension import MapsExtension
 from koko.extensions.elevenlabs_extension import ElevenLabsExtension
 from koko.extensions.email_extension import EmailExtension, GmailExtension
 from koko.extensions.external_ai_extension import ExternalAIExtension
@@ -59,6 +60,7 @@ class ExtensionManager:
             HomeAssistantExtension(),
             ElevenLabsExtension(),
             ClaudeCodeExtension(),
+            MapsExtension(),
             WebhookExtension(),
             # ── KokoEnvironment Suite ─────────────────────────────
             KokoMusicExtension(),
