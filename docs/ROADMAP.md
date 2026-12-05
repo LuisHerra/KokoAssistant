@@ -1,6 +1,6 @@
 # Koko: roadmap and how to continue
 
-> Last update: 2026-12-05 · Working branch: `koko-2-island` (PR pending to `main`)
+> Last update: 2026-12-05 · Single branch: `main`
 > Before you start: read `CLAUDE.md` at the root (architecture, rules and pitfalls).
 
 ## ✅ Done
@@ -76,7 +76,7 @@ They stay in the island while they're active, like the music does:
 
 ## How to pick up the work in another session/account
 
-1. `git fetch && git switch koko-2-island` (or `main` if the PR is already merged).
+1. `git pull` on `main` (it's the only branch).
 2. Check that everything compiles: `npx tsc --noEmit` in `ui/`, `cargo check` in `src-tauri/`, Python tests.
-3. Take the first unfinished step of "Next steps", create a branch from `koko-2-island`, and when it's done update this file (move it to "✅ Done").
+3. Take the first unfinished step of "Next steps" and, when it's done, update this file (move it to "✅ Done").
 4. Try it in the app (`npm run tauri:dev` from the root) and, for pure UI, in the browser with the demo bar (add a button in `demoSteps` for each new state).

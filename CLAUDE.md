@@ -79,4 +79,4 @@ Shortcuts:
 - New tools: `BaseTool` in `tools/` + `IntentType` in `nlu/schemas.py` + register + `classify()` if it has risk.
 - New integrations with credentials: an `extensions/<name>_extension.py` with `config_fields` (UI generated automatically) + `test_connection()` that makes a real, minimal call.
 - New island states: type in `IslandState`, size in `sizeFor`, view in `views.tsx`, case in the `switch` of `IslandApp.tsx`, and a button in `demoSteps` so it can be tested in the browser.
-- Git: work on a branch (`koko-2-island` is the current one) and PR to `main`. The GitHub account is `LuisHerra` (`gh auth switch --user LuisHerra`).
+- Git: a single branch, `main`, always with the latest version. The GitHub account is `LuisHerra` (`gh auth switch --user LuisHerra`).
