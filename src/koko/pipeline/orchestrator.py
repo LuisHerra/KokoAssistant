@@ -140,12 +140,15 @@ class KokoOrchestrator:
         on_clarification_popup: Optional[Callable[[str], Optional[str]]] = None,
         play_audio: bool = True,
         on_confirm_action: Optional[Callable[[Dict[str, str]], bool]] = None,
+        on_background_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.config = config or load_config()
         # ── Confirmation of dangerous actions (see koko.security.confirmation) ──
         # on_confirm_action(info) -> bool: synchronous confirmation (e.g. CLI). If None,
         # the action is left pending and confirmed with confirm_pending() (UI/daemon).
         self.on_confirm_action = on_confirm_action
+        # Notifications from background tasks (Claude Code): the daemon publishes them to the island
+        self.on_background_event = on_background_event
         self.pending_confirmations = confirmation.PendingConfirmations()
         self._confirmed_intent_ids: set[int] = set()
         self.persona = persona.model_copy() if persona else JARVIS_PROFILE.model_copy()
@@ -229,6 +232,8 @@ class KokoOrchestrator:
         # Register ACP dev task tool + system action tool
         self.tool_registry.register(ACPDevTaskTool(acp_client=self.acp_client))
         self.tool_registry.register(SystemActionTool())
+        from koko.tools.claude_code_tool import ClaudeCodeTool
+        self.tool_registry.register(ClaudeCodeTool(self.extension_manager, on_done=self._on_background_done))
 
         # ── Clipboard context watcher (hotkey daemon) ─────────────────────────
         self.clipboard_watcher: ClipboardContextWatcher | None = None
@@ -466,6 +471,19 @@ class KokoOrchestrator:
         self.session_lang = detected_lang
         logger.info(f"[AGENT] Language active: '{detected_lang}' (configured={configured_lang})")
         debug_steps.append({"step": "language_detection", "language": detected_lang})
+
+        # ── 1.2 Claude Code: "con Claude Code, en el repo X, haz Y" → straight to the tool
+        from koko.integrations.claude_code import parse_request
+        cc = parse_request(user_text)
+        if cc:
+            from koko.nlu.schemas import ParsedIntent
+            intent = ParsedIntent(intent=IntentType.CLAUDE_CODE, parameters=cc, confidence=1.0)
+            res, steps = self._execute_single_intent(intent, detected_lang, self.game_detector.check_mode(), 0.0, user_text, user_text, None)
+            data = dict(res.data or {})
+            data["debug_steps"] = debug_steps + steps
+            if res.result_text:
+                self.speak(res.result_text)
+            return ToolResult(success=res.success, result_text=res.result_text, data=data, error=res.error)
 
         # ── 1.5 Clipboard / selection context injection ───────────────────────
         # Priority 1: Hotkey-triggered pending context (Ctrl+Alt+K)
@@ -908,6 +926,17 @@ class KokoOrchestrator:
         if confirmation_info:
             res_data["confirmation"] = confirmation_info
         return ToolResult(success=all_success, result_text=combined_str, data=res_data)
+
+    def _on_background_done(self, task: Dict[str, Any]) -> None:
+        """A Claude Code task finished: notify the island (via the daemon) and speak it."""
+        ok = task.get("status") == "done"
+        summary = task.get("result") or task.get("error") or ""
+        head = f"Claude Code ha terminado en {task.get('project')}." if ok else f"Claude Code no ha podido terminar en {task.get('project')}."
+        if self.on_background_event:
+            self.on_background_event({"type": "task_done", "success": ok, "query": task.get("prompt", ""),
+                                      "result_text": f"**{head}**\n\n{summary}".strip(), "task": task})
+        else:
+            self.speak(head)
 
     def confirm_pending(self, confirmation_id: str, approved: bool) -> ToolResult:
         """Resolves a pending action (returned with error='confirmation_required')."""

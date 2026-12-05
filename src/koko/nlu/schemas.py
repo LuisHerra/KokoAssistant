@@ -40,6 +40,7 @@ class IntentType(str, enum.Enum):
     NOTE_CONTROL         = "note_control"          # quick notes: add, list, search, delete
     CALCULATOR           = "calculator"            # local math evaluation and unit conversions
     MEDIA_CONTROL        = "media_control"         # system media keys: play/pause/next/prev
+    CLAUDE_CODE          = "claude_code"          # hand off programming tasks to Claude Code (background)
     EXTERNAL_AI          = "external_ai"           # delegate query to external AI (claude/chatgpt/perplexity/gemini/deepseek) or reconfigure layers
 
 

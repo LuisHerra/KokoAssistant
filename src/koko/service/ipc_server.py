@@ -26,6 +26,14 @@ DEFAULT_IPC_PORT = 8765
 _ACTION_TIMEOUT_S = 95.0
 
 
+def _claude_code_snapshot():
+    try:
+        from koko.integrations.claude_code import RUNNER
+        return RUNNER.snapshot()
+    except Exception:
+        return None
+
+
 class KokoIPCServer:
     """
     Background daemon server exposing KokoAssistant Core API over local IPC socket/TCP.
@@ -68,6 +76,8 @@ class KokoIPCServer:
         """
         try:
             self._orchestrator = KokoOrchestrator(play_audio=False)
+            # background tasks (Claude Code) → event the island reads in get_status
+            self._orchestrator.on_background_event = self._handle_voice_event
             logger.info("[IPC] KokoOrchestrator initialised successfully.")
             try:
                 from koko.pipeline.continuous_voice import ContinuousVoicePipeline
@@ -715,6 +725,10 @@ class KokoIPCServer:
             if self.continuous_voice:
                 self.continuous_voice.is_speaking = False
                 self.continuous_voice.awaiting_followup = False
+            # also stops a Claude Code task in progress if it was asked for explicitly
+            if payload.get("background"):
+                from koko.integrations.claude_code import RUNNER
+                RUNNER.cancel()
             logger.info("[IPC] Command cancelled by user.")
             return {"status": "ok", "message": "Comando cancelado por el usuario."}
 
@@ -814,6 +828,8 @@ class KokoIPCServer:
                 "profiles": all_profs,
                 "last_voice_event": self._last_voice_event,
                 "audio_telemetry": audio_tel,
+                # Claude Code task in the background (live steps for the island)
+                "background_task": _claude_code_snapshot(),
             }
 
         elif action == "open_url":

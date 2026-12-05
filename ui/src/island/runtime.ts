@@ -147,7 +147,14 @@ export async function speak(text: string): Promise<void> {
 export type VoiceEvent = NonNullable<StatusResponse['last_voice_event']>;
 
 /** Polls the daemon: connection + voice events (wake word, queries spoken aloud). */
-export function useDaemon(onVoiceEvent: (e: VoiceEvent) => void) {
+export interface BackgroundTask {
+  id: string; prompt: string; project: string; status: 'running' | 'done' | 'error' | 'cancelled';
+  steps: string[]; step_count: number; result: string; error: string; elapsed: number;
+}
+
+export function useDaemon(onVoiceEvent: (e: VoiceEvent) => void, onTask?: (t: BackgroundTask | null) => void) {
+  const taskCb = useRef(onTask);
+  taskCb.current = onTask;
   const [online, setOnline] = useState<boolean | null>(null);
   const lastId = useRef<number | null>(null);
   const cb = useRef(onVoiceEvent);
@@ -166,6 +173,7 @@ export function useDaemon(onVoiceEvent: (e: VoiceEvent) => void) {
         cb.current(ev);
       }
     }
+    taskCb.current?.(((s as unknown as { background_task?: BackgroundTask })?.background_task) ?? null);
   }, []);
   useEffect(() => {
     poll();
@@ -278,4 +286,31 @@ export async function toWav16k(blob: Blob): Promise<Blob> {
   w(36, 'data'); out.setUint32(40, pcm.length * 2, true);
   for (let i = 0; i < pcm.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
   return new Blob([out], { type: 'audio/wav' });
+}
+
+/** Stops the Claude Code task that's running in the background. */
+export async function cancelBackgroundTask() {
+  const { kokoFetch, KokoApiService } = await import('../services/kokoApi');
+  await kokoFetch(`${KokoApiService.baseUrl}/api/cancel`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'cancel', payload: { background: true } }),
+  }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- is Claude Code busy?
+let ccBusy = false;
+export function setClaudeBusy(v: boolean) {
+  if (v === ccBusy) return;
+  ccBusy = v;
+  window.dispatchEvent(new Event('koko-cc'));
+}
+/** true while a Claude Code task is running (the mascot replaces the eyes). */
+export function useClaudeBusy(): boolean {
+  const [b, setB] = useState(ccBusy);
+  useEffect(() => {
+    const on = () => setB(ccBusy);
+    window.addEventListener('koko-cc', on);
+    return () => window.removeEventListener('koko-cc', on);
+  }, []);
+  return b;
 }

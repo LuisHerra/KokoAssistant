@@ -51,7 +51,6 @@ pub fn open_compose(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.set_always_on_top(true);
         let _ = win.show();
-        let _ = win.set_ignore_cursor_events(false);
         let _ = win.set_focus();
         let _ = tauri::Emitter::emit_to(app, LABEL, "island:compose", ());
     }
@@ -62,34 +61,56 @@ pub fn open_dictate(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.set_always_on_top(true);
         let _ = win.show();
-        let _ = win.set_ignore_cursor_events(false);
         let _ = win.set_focus();
         let _ = tauri::Emitter::emit_to(app, LABEL, "island:dictate", ());
     }
 }
 
-/// Hilo que alterna el click-through según el cursor esté o no sobre la isla.
+/// Global cursor position in physical pixels (Win32; more reliable than
+/// `Window::cursor_position`, which can fail when the cursor is over another window).
+#[cfg(windows)]
+fn global_cursor() -> Option<(f64, f64)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok()? };
+    Some((p.x as f64, p.y as f64))
+}
+#[cfg(not(windows))]
+fn global_cursor() -> Option<(f64, f64)> {
+    None
+}
+
+/// Thread that toggles click-through depending on whether the cursor is over the island.
+///
+/// It's the ONLY one that touches `set_ignore_cursor_events`: previously other places
+/// changed it too and this thread, remembering the old value, didn't restore it →
+/// the transparent area blocked clicks. On top of that, it re-applies the value every
+/// ~0.5 s just in case (hide/show of the window can reset it).
 pub fn spawn_hit_test(app: AppHandle, hit: IslandHit) {
     std::thread::spawn(move || {
         let mut ignoring: Option<bool> = None;
+        let mut tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(30));
+            tick = tick.wrapping_add(1);
             let Some(win) = app.get_webview_window(LABEL) else { continue };
             if !win.is_visible().unwrap_or(false) {
+                ignoring = None; // when it's shown again, force apply
                 continue;
             }
-            let (Ok(cursor), Ok(origin), Ok(scale)) =
-                (win.cursor_position(), win.outer_position(), win.scale_factor())
-            else {
-                continue;
-            };
             let r = hit.0.lock().map(|r| *r).unwrap_or_default();
-            // cursor_position es global (físico); lo pasamos a lógico relativo a la ventana
-            let lx = (cursor.x - origin.x as f64) / scale;
-            let ly = (cursor.y - origin.y as f64) / scale;
-            let inside = lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h;
+            let inside = match (global_cursor().or_else(|| win.cursor_position().ok().map(|c| (c.x, c.y))),
+                                win.outer_position(), win.scale_factor()) {
+                (Some((cx, cy)), Ok(origin), Ok(scale)) => {
+                    let lx = (cx - origin.x as f64) / scale;
+                    let ly = (cy - origin.y as f64) / scale;
+                    r.w > 0.0 && r.h > 0.0 && lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h
+                }
+                _ => false, // if in doubt: let clicks through
+            };
             let should_ignore = !inside;
-            if ignoring != Some(should_ignore) {
+            if ignoring != Some(should_ignore) || tick % 16 == 0 {
                 let _ = win.set_ignore_cursor_events(should_ignore);
                 ignoring = Some(should_ignore);
             }

@@ -20,7 +20,7 @@ import {
 } from './views';
 import { KokoApiService, type FileTransferData, type PendingConfirmation, type YouTubeEmbedData } from '../services/kokoApi';
 import { PanelView } from './panel';
-import { prefs, pushHistory, isSpeaking, mediaControl, setIslandWindowVisible, speak, useNowPlaying, stopSpeaking, useDaemon, usePrefs } from './runtime';
+import { prefs, pushHistory, cancelBackgroundTask, isSpeaking, setClaudeBusy, mediaControl, type BackgroundTask, setIslandWindowVisible, speak, useNowPlaying, stopSpeaking, useDaemon, usePrefs } from './runtime';
 import './island.css';
 
 /** Ancho/alto máximos del lienzo ASCII (fijo para no reasignar buffers WebGL al animar). */
@@ -168,6 +168,7 @@ export default function IslandApp() {
       ['Peligro', () => go({ kind: 'danger', title: '¿Borrar 12 archivos de Descargas?', detail: 'Irán a la papelera. Podrás recuperarlos.', confirmLabel: 'Borrar' })],
       ['Ajustes', () => go({ kind: 'quick' })],
       ['Gaming', () => go({ kind: 'sleep' })],
+      ['Claude Code', () => { setClaudeBusy(true); go({ kind: 'thinking', title: 'Claude Code · KokoMusic', background: true, working: true, steps: ['Leyendo login.ts', 'Editando login.ts', 'Ejecutando: npm test'] }); }],
     ],
     [go, music, trackIdx],
   );
@@ -277,14 +278,35 @@ export default function IslandApp() {
     return () => window.clearTimeout(t);
   }, [state.kind, state.kind === 'answer' ? state.text : state.kind === 'done' ? state.status : '']);
 
+  // ---- Claude Code in the background: live steps in the island
+  const lastTask = useRef<string>('');
+  const onTask = (t: BackgroundTask | null) => {
+    setClaudeBusy(!!t && t.status === 'running');
+    if (!t || t.status !== 'running') return;
+    const title = `Claude Code · ${t.project}`;
+    const steps = t.steps.length ? t.steps : ['Preparando…'];
+    const sig = `${t.id}:${t.step_count}`;
+    if (sig === lastTask.current) return;
+    lastTask.current = sig;
+    setState((s) => {
+      // don't interrupt if you're typing, reading the panel or confirming something
+      if (s.kind === 'compose' || s.kind === 'panel' || s.kind === 'danger' || s.kind === 'quick') return s;
+      return { kind: 'thinking', steps, working: true, title, background: true };
+    });
+  };
+
   const online = useDaemon((ev) => {
     if (ev.type === 'wakeword_detected') { stopSpeaking(); go({ kind: 'listening', mode: 'command' }); }
     else if (ev.type === 'query_thinking' && ev.query) go({ kind: 'thinking', steps: [ev.query], working: true });
+    else if (ev.type === 'task_done') {
+      lastTask.current = '';
+      showResult(ev.query || 'Claude Code', { result_text: ev.result_text, status: ev.success === false ? 'error' : 'ok' });
+    }
     else if (ev.type === 'query_processed') {
       showResult(ev.query || '', { result_text: ev.result_text, status: ev.success === false ? 'error' : 'ok',
         youtube: ev.youtube_embed, transfer: ev.transfer });
     }
-  });
+  }, onTask);
 
   // Ctrl+Shift+X (Rust) → stop the voice
   useEffect(() => {
@@ -336,7 +358,7 @@ export default function IslandApp() {
     }
     case 'sleep': view = <SleepView />; break;
     case 'listening': view = <ListeningView s={state} />; break;
-    case 'thinking': view = <ThinkingView s={state} />; break;
+    case 'thinking': view = <ThinkingView s={state} onStop={state.background ? () => { cancelBackgroundTask(); setState({ kind: 'idle' }); } : undefined} />; break;
     case 'answer': view = <AnswerView s={state} onFollowUp={() => { stopSpeaking(); go({ kind: 'compose' }); }} />; break;
     case 'music':
       view = (

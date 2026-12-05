@@ -102,6 +102,14 @@ def classify(tool_name: str, params: Dict[str, Any], lang: str = "es") -> Option
                 "confirm_label": "Ejecutar" if es else "Run",
             }
 
+    if tool_name == "claude_code":
+        proj = params.get("project") or "?"
+        return {
+            "title": f"¿Dejar que Claude Code trabaje en {_short(proj, 40)}?" if es else f"Let Claude Code work on {_short(proj, 40)}?",
+            "detail": _short(params.get("task", ""), 140),
+            "confirm_label": "Empezar" if es else "Start",
+        }
+
     if tool_name in ("whatsapp", "email"):
         if tool_name == "email" and action and action not in _SEND_ACTIONS:
             return None  # read/search emails: no confirmation needed

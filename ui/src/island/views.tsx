@@ -24,6 +24,7 @@ import ElasticSlider from '../components/reactbits/ElasticSlider';
 import StatusMark from '../components/reactbits/StatusMark';
 import { Toucan } from './Toucan';
 import { Eyes } from './Eyes';
+import { ClaudeMascot } from './ClaudeMascot';
 import { Markdown } from './Markdown';
 import { getAudioLevel, type IslandState, type Track } from './islandState';
 import { isSpeaking, prefs, speak, stopSpeaking, systemVolume, toWav16k } from './runtime';
@@ -232,13 +233,13 @@ export function ListeningView({ s }: { s: Extract<IslandState, { kind: 'listenin
   );
 }
 
-export function ThinkingView({ s }: { s: Extract<IslandState, { kind: 'thinking' }> }) {
+export function ThinkingView({ s, onStop }: { s: Extract<IslandState, { kind: 'thinking' }>; onStop?: () => void }) {
   return (
     <div className="iv-row iv-top">
-      <Toucan mood={s.working ? 'thinking' : 'idle'} />
+      {s.background ? <ClaudeMascot size={1.1} working={s.working} /> : <Toucan mood={s.working ? 'thinking' : 'idle'} />}
       <div className="iv-grow">
         <ThoughtLine
-          label="Pensando…"
+          label={s.title ?? 'Pensando…'}
           doneLabel="Pensado en"
           steps={s.steps}
           working={s.working}
@@ -247,6 +248,11 @@ export function ThinkingView({ s }: { s: Extract<IslandState, { kind: 'thinking'
           glyphColor="var(--island-accent)"
         />
       </div>
+      {onStop && s.working && (
+        <button className="ans-btn" onClick={onStop} aria-label="Detener tarea">
+          <HugeiconsIcon icon={StopIcon} size={14} /> Detener
+        </button>
+      )}
     </div>
   );
 }

@@ -15,7 +15,7 @@ export type IslandState =
   | { kind: 'idle' }
   | { kind: 'compose'; draft?: string; listen?: boolean }
   | { kind: 'listening'; mode: 'command' | 'dictate'; partial?: string }
-  | { kind: 'thinking'; steps: string[]; working: boolean }
+  | { kind: 'thinking'; steps: string[]; working: boolean; title?: string; background?: boolean }
   | { kind: 'answer'; text: string; query?: string; youtube?: { embedUrl: string; title: string } }
   | { kind: 'panel'; tab: import('./panel').PanelTab }
   | { kind: 'music'; track: Track; playing: boolean }
@@ -36,6 +36,7 @@ export function sizeFor(s: IslandState): { w: number; h: number } {
     case 'listening':
       return s.partial ? { w: 400, h: 76 } : { w: 300, h: 48 };
     case 'thinking':
+      if (s.background) return { w: 500, h: s.working ? 58 + Math.min(4, s.steps.length) * 21 : 52 };
       return s.working ? { w: 340, h: 50 + Math.min(3, s.steps.length) * 20 } : { w: 300, h: 48 };
     case 'answer':
       if (s.youtube) return { w: 520, h: 400 };

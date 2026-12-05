@@ -379,3 +379,15 @@ html.island-mode #root {
 .md-code { font-family: 'Geist Mono', ui-monospace, Consolas, monospace; font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,0.1); }
 .md-pre { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(0,0,0,0.45); box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.1);
   overflow-x: auto; font-family: 'Geist Mono', ui-monospace, Consolas, monospace; font-size: 12.5px; line-height: 1.5; color: #e4e4e7; }
+
+/* Claude Code mascot */
+.claude-mascot { flex: none; overflow: visible; filter: drop-shadow(0 0 6px rgba(217, 119, 87, 0.45)); }
+.claude-mascot .cm-body, .claude-mascot .cm-leg-a, .claude-mascot .cm-leg-b { fill: #D97757; }
+.claude-mascot .cm-eye { fill: #1a1210; transform-box: fill-box; transform-origin: center; animation: cm-blink 4.2s infinite; }
+.claude-mascot[data-working] .cm-bob { animation: cm-bob .5s steps(2) infinite; }
+.claude-mascot[data-working] .cm-leg-a { animation: cm-step .5s steps(1) infinite; }
+.claude-mascot[data-working] .cm-leg-b { animation: cm-step .5s steps(1) .25s infinite; }
+@keyframes cm-bob { 0% { transform: translateY(0); } 100% { transform: translateY(-1px); } }
+@keyframes cm-step { 0% { opacity: 1; } 50% { opacity: .25; } }
+@keyframes cm-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.15); } }
+@media (prefers-reduced-motion: reduce) { .claude-mascot * { animation: none !important; } }

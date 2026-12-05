@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react';
+import { ClaudeMascot } from './ClaudeMascot';
+import { useClaudeBusy } from './runtime';
 
 export type EyesMood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'happy' | 'error' | 'sleeping';
 
@@ -25,6 +27,8 @@ export function Eyes({ mood = 'idle', size = 1, color, getLevel }: {
   /** Level 0..1: when speaking/listening the eyes "pulse" with the sound. */
   getLevel?: () => number;
 }) {
+  // While Claude Code is working, its mascot replaces the eyes
+  const claudeBusy = useClaudeBusy();
   const left = useRef<HTMLSpanElement>(null);
   const right = useRef<HTMLSpanElement>(null);
   const wrap = useRef<HTMLSpanElement>(null);
@@ -94,6 +98,7 @@ export function Eyes({ mood = 'idle', size = 1, color, getLevel }: {
     };
   }, []);
 
+  if (claudeBusy) return <ClaudeMascot size={Math.max(0.8, size)} />;
   const c = color ?? MOOD_COLOR[mood];
   return (
     <span ref={wrap} className="eyes" style={{ ['--eye-c' as string]: c, ['--eye-s' as string]: size }} aria-hidden="true">
