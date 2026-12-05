@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from pathlib import Path
 import re
+from koko.providers.models import models
 
 USER_HOME = Path.home()
 
@@ -173,7 +174,7 @@ class ACPClient:
                 import anthropic
                 client = anthropic.Anthropic(api_key=self.anthropic_api_key)
                 resp = client.messages.create(
-                    model="claude-sonnet-4-5",
+                    model=models().anthropic_smart,
                     max_tokens=500,
                     system=agent_system,
                     messages=[{"role": "user", "content": combined_prompt}]
@@ -189,7 +190,7 @@ class ACPClient:
                 import anthropic
                 client = anthropic.Anthropic(api_key=self.anthropic_api_key)
                 resp = client.messages.create(
-                    model="claude-haiku-4-5-20251001",
+                    model=models().anthropic_fast,
                     max_tokens=250,
                     system=agent_system,
                     messages=[{"role": "user", "content": combined_prompt}],
@@ -229,7 +230,7 @@ class ACPClient:
                     api_key=self.gemini_api_key
                 )
                 resp = client.chat.completions.create(
-                    model="gemini-3.5-flash-lite",
+                    model=models().gemini_research,
                     messages=[
                         {"role": "system", "content": agent_system},
                         {"role": "user", "content": combined_prompt}

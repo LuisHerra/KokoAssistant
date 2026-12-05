@@ -51,8 +51,10 @@ class ProvidersConfig(BaseModel):
 
 
 class FilesystemConfig(BaseModel):
-    scope: str = "extended"              # "restricted" | "extended"
-    allowed_paths: List[str] = Field(default_factory=list)   # Only used when scope=restricted
+    scope: str = "restricted"            # "restricted" (default, safe) | "extended"
+    # Only used when scope=restricted. Empty = usual user folders
+    # (Desktop, Documents, Downloads, Pictures, Music, Videos; see permissions.default_user_folders)
+    allowed_paths: List[str] = Field(default_factory=list)
     denied_paths: List[str] = Field(default_factory=list)    # Always blocked regardless of scope
     audit_log: bool = True               # Append-only audit log at ~/.koko/audit.jsonl
 
@@ -73,8 +75,29 @@ class MacroConfig(BaseModel):
     enabled: bool = True
 
 
+class ModelsConfig(BaseModel):
+    """
+    Cloud model IDs (BYOK). Everything is overridable in config.yaml under `models:`,
+    so a model can be updated without touching code. Lists are fallback chains
+    (tried in order).
+    """
+    anthropic_fast: str = "claude-haiku-4-5-20251001"     # NLU, quick answers, search
+    anthropic_smart: str = "claude-sonnet-4-5"            # complex layer, dev tasks
+    groq_chat: List[str] = Field(default_factory=lambda: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"])
+    groq_nlu: List[str] = Field(default_factory=lambda: ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"])
+    groq_stt: str = "whisper-large-v3-turbo"
+    gemini_chat: List[str] = Field(default_factory=lambda: ["gemini-2.5-flash", "gemini-3.5-flash-lite"])
+    gemini_lite: str = "gemini-3.5-flash-lite"            # NLU (2.0-flash-lite was retired by Google)
+    gemini_research: str = "gemini-3.5-flash-lite"        # web_research / ACP
+    gemini_vision: List[str] = Field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-2.5-flash"])
+    openai_chat: str = "gpt-4o"
+    perplexity_chat: str = "sonar"
+    deepseek_chat: str = "deepseek-chat"
+
+
 class AppConfig(BaseModel):
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
+    models: ModelsConfig = Field(default_factory=ModelsConfig)
     wakeword: WakeWordConfig = Field(default_factory=WakeWordConfig)
     gaming_mode: GamingModeConfig = Field(default_factory=GamingModeConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)

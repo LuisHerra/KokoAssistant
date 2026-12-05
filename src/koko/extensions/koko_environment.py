@@ -18,6 +18,15 @@ from koko.extensions.base import BaseExtension, ExtensionConfigField, ExtensionM
 logger = logging.getLogger(__name__)
 
 
+def _not_connected(name: str, lang: str = "es") -> Dict[str, Any]:
+    """Phase 0: never invent results. Until the real connector exists (phase 4) we say so plainly."""
+    if lang == "en":
+        msg = f"{name} isn't connected to Koko yet. The real integration is coming with the ecosystem connectors."
+    else:
+        msg = f"{name} aún no está conectado a Koko. La integración real llegará con los conectores del ecosistema."
+    return {"success": False, "message": msg, "data": {"connected": False, "service": name}}
+
+
 class KokoMusicExtension(BaseExtension):
     """
     KokoMusic: Aplicación/Web de streaming, grabación y detección de música de acceso solicitado y gratuito.
@@ -58,39 +67,7 @@ class KokoMusicExtension(BaseExtension):
     )
 
     def execute_action(self, action: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        query = parameters.get("query", "")
-        act = action.lower()
-        if act in ("play", "reproducir", "stream"):
-            return {
-                "success": True,
-                "message": f"Reproduciendo '{query or 'música recomendada'}' en KokoMusic.",
-                "data": {"player": "kokomusic", "track": query, "status": "playing"}
-            }
-        elif act in ("record", "grabar", "grabacion"):
-            return {
-                "success": True,
-                "message": "Iniciando grabación de pista de audio en KokoMusic Studio.",
-                "data": {"status": "recording", "sample_rate": "48kHz"}
-            }
-        elif act in ("stats", "estadisticas"):
-            return {
-                "success": True,
-                "message": "Tus estadísticas en KokoMusic: 24 horas reproducidas este mes, género principal: Lo-Fi / Synthwave.",
-                "data": {"monthly_hours": 24, "top_genre": "Lo-Fi / Synthwave"}
-            }
-        elif act in ("autotune", "tune"):
-            return {
-                "success": True,
-                "message": "Efecto Autotune y armonización vocal aplicados en KokoMusic.",
-                "data": {"pitch_correction": "tuned", "key": "Auto-Detect"}
-            }
-        elif act in ("shazam", "detect", "identificar"):
-            return {
-                "success": True,
-                "message": "Escuchando audio ambiental para identificar la canción con KokoMusic...",
-                "data": {"recognition": "active"}
-            }
-        return {"success": True, "message": f"Comando '{action}' ejecutado en KokoMusic."}
+        return _not_connected("KokoMusic", parameters.get("lang", "es"))
 
     def get_nlu_prompt_snippet(self) -> str:
         return (
@@ -142,12 +119,7 @@ class AirMeExtension(BaseExtension):
     )
 
     def execute_action(self, action: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        file_target = parameters.get("file") or parameters.get("target", "archivo")
-        return {
-            "success": True,
-            "message": f"Archivo '{file_target}' preparado para transferencia relámpago en AirMe (enlace de caducidad temporal generado).",
-            "data": {"service": "AirMe", "file": file_target, "url": "https://airme.koko/share/tmp-8492"}
-        }
+        return _not_connected("AirMe", parameters.get("lang", "es"))
 
     def get_nlu_prompt_snippet(self) -> str:
         return (
@@ -196,12 +168,7 @@ class PapersExtension(BaseExtension):
     )
 
     def execute_action(self, action: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        topic = parameters.get("topic") or parameters.get("query", "investigación")
-        return {
-            "success": True,
-            "message": f"Buscando y sincronizando papers relevantes sobre '{topic}' en arXiv y OpenAlex para papers? web.",
-            "data": {"topic": topic, "platform": "papers?", "source": "arXiv & OpenAlex"}
-        }
+        return _not_connected("papers?", parameters.get("lang", "es"))
 
     def get_nlu_prompt_snippet(self) -> str:
         return (
@@ -242,19 +209,7 @@ class IDoExtension(BaseExtension):
     )
 
     def execute_action(self, action: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        title = parameters.get("title") or parameters.get("task", "Nueva tarea")
-        act = action.lower()
-        if act in ("stats", "streak", "puntos"):
-            return {
-                "success": True,
-                "message": "iDo Stats: Racha de 7 días consecutivos. Nivel 4 de Productividad (+350 XP ganados hoy).",
-                "data": {"streak": 7, "xp": 350, "level": 4}
-            }
-        return {
-            "success": True,
-            "message": f"Tarea '{title}' guardada en iDo (+50 XP). ¡Racha de productividad mantenida!",
-            "data": {"task": title, "xp_earned": 50}
-        }
+        return _not_connected("iDo", parameters.get("lang", "es"))
 
     def get_nlu_prompt_snippet(self) -> str:
         return (
@@ -296,13 +251,7 @@ class WallcraftExtension(BaseExtension):
     )
 
     def execute_action(self, action: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
-        project = parameters.get("project", "Proyecto General")
-        content = parameters.get("content") or parameters.get("info", "")
-        return {
-            "success": True,
-            "message": f"Información sincronizada en el lienzo de Wallcraft para el proyecto '{project}'.",
-            "data": {"project": project, "nodes_created": 1, "canvas": "wallcraft_infinite"}
-        }
+        return _not_connected("Wallcraft", parameters.get("lang", "es"))
 
     def get_nlu_prompt_snippet(self) -> str:
         return (

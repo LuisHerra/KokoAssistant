@@ -29,7 +29,8 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
@@ -288,75 +289,104 @@ def call_base_layer(
     anthropic_key: Optional[str] = None,
     max_tokens: int = 1200,
     lang: Optional[str] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    preferred_model: Optional[str] = None,
+    **kwargs: Any,
 ) -> str:
     """
-    Try Gemini → Groq Llama → Claude Haiku in order.
+    Try Gemini → Groq Llama → Claude Haiku in order (respecting preferred_model if set).
     Returns the first successful response text matching the user's language.
     """
     from koko.utils.lang_detect import detect_language
     detected_lang = lang or detect_language(text)
     active_prompt = system_prompt or get_system_prompt(lang=detected_lang)
 
-    # ── 1. Groq Llama 3.3 70B (Ultra-fast ~250ms LPU) ──────────────────────────
-    if groq_key and groq_key.startswith("gsk_"):
-        try:
+    openai_messages: List[Dict[str, str]] = [{"role": "system", "content": active_prompt}]
+    if history:
+        for item in history:
+            if isinstance(item, dict) and "role" in item and "content" in item:
+                openai_messages.append({"role": item["role"], "content": str(item["content"])})
+    openai_messages.append({"role": "user", "content": text})
+
+    def _call_groq() -> Optional[str]:
+        if groq_key and groq_key.startswith("gsk_"):
             from openai import OpenAI
             client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=groq_key)
-            res = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
-                    {"role": "system", "content": active_prompt},
-                    {"role": "user", "content": text}
-                ],
-                max_tokens=max_tokens,
-                timeout=8,
-            )
-            if res.choices and res.choices[0].message.content:
-                return res.choices[0].message.content.strip()
-        except Exception as e:
-            logger.warning(f"Groq base call failed: {e}")
+            for m in models().groq_chat:
+                try:
+                    res = client.chat.completions.create(
+                        model=m,
+                        messages=openai_messages,
+                        max_tokens=max_tokens,
+                        timeout=8,
+                    )
+                    if res.choices and res.choices[0].message.content:
+                        return res.choices[0].message.content.strip()
+                except Exception as e:
+                    logger.warning(f"Groq base model {m} call failed: {e}")
+        return None
 
-    # ── 2. Gemini 2.0 Flash / 1.5 Flash ────────────────────────────────────────
-    if gemini_key:
-        from openai import OpenAI
-        client = OpenAI(
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            api_key=gemini_key
-        )
-        for g_model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+    def _call_gemini() -> Optional[str]:
+        if gemini_key:
+            from openai import OpenAI
+            client = OpenAI(
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                api_key=gemini_key
+            )
+            for g_model in models().gemini_chat:
+                try:
+                    res = client.chat.completions.create(
+                        model=g_model,
+                        messages=openai_messages,
+                        max_tokens=max_tokens,
+                        timeout=10,
+                    )
+                    if res.choices and res.choices[0].message.content:
+                        return res.choices[0].message.content.strip()
+                except Exception as e:
+                    err_msg = str(e)
+                    if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower():
+                        logger.info("Gemini quota exceeded (429) — switching to fallback.")
+                        break
+                    logger.warning(f"Gemini model {g_model} base call failed: {e}")
+        return None
+
+    def _call_claude() -> Optional[str]:
+        if anthropic_key and anthropic_key.startswith("sk-ant-"):
             try:
-                res = client.chat.completions.create(
-                    model=g_model,
-                    messages=[
-                        {"role": "system", "content": active_prompt},
-                        {"role": "user", "content": text}
-                    ],
+                import anthropic
+                client = anthropic.Anthropic(api_key=anthropic_key)
+                claude_messages = []
+                if history:
+                    for item in history:
+                        if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+                            claude_messages.append({"role": item["role"], "content": str(item["content"])})
+                claude_messages.append({"role": "user", "content": text})
+                res = client.messages.create(
+                    model=models().anthropic_fast,
                     max_tokens=max_tokens,
-                    timeout=10,
+                    system=active_prompt,
+                    messages=claude_messages
                 )
-                if res.choices and res.choices[0].message.content:
-                    return res.choices[0].message.content.strip()
+                return res.content[0].text.strip()
             except Exception as e:
-                err_msg = str(e)
-                if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower():
-                    logger.info("Gemini quota exceeded (429) — switching to Claude fallback.")
-                    break
-                logger.warning(f"Gemini model {g_model} base call failed: {e}")
+                logger.warning(f"Claude Haiku base call failed: {e}")
+        return None
 
-    # ── 3. Claude Haiku (last resort in base layer) ────────────────────────────
-    if anthropic_key and anthropic_key.startswith("sk-ant-"):
-        try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=anthropic_key)
-            res = client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=max_tokens,
-                system=active_prompt,
-                messages=[{"role": "user", "content": text}]
-            )
-            return res.content[0].text.strip()
-        except Exception as e:
-            logger.warning(f"Claude Haiku base call failed: {e}")
+    pref = (preferred_model or "").lower()
+    if "groq" in pref:
+        callers = [_call_groq, _call_gemini, _call_claude]
+    elif "gemini" in pref:
+        callers = [_call_gemini, _call_groq, _call_claude]
+    elif "claude" in pref or "haiku" in pref:
+        callers = [_call_claude, _call_groq, _call_gemini]
+    else:
+        callers = [_call_groq, _call_gemini, _call_claude]
+
+    for caller in callers:
+        ans = caller()
+        if ans:
+            return ans
 
     return f"No pude procesar tu solicitud: '{text}'"
 
@@ -369,6 +399,9 @@ def call_complex_layer(
     groq_key: Optional[str] = None,
     max_tokens: int = 2500,
     lang: Optional[str] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    preferred_model: Optional[str] = None,
+    **kwargs: Any,
 ) -> str:
     """
     Complex layer: Claude Sonnet 4.5 → fallback to base layer.
@@ -377,16 +410,23 @@ def call_complex_layer(
     detected_lang = lang or detect_language(text)
     active_prompt = system_prompt or get_system_prompt(mode="complex", lang=detected_lang)
 
+    claude_messages = []
+    if history:
+        for item in history:
+            if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+                claude_messages.append({"role": item["role"], "content": str(item["content"])})
+    claude_messages.append({"role": "user", "content": text})
+
     # ── Claude Sonnet 4.5 ──────────────────────────────────────────────────────
     if anthropic_key and anthropic_key.startswith("sk-ant-"):
         try:
             import anthropic
             client = anthropic.Anthropic(api_key=anthropic_key)
             res = client.messages.create(
-                model="claude-sonnet-4-5",
+                model=models().anthropic_smart,
                 max_tokens=max_tokens,
                 system=active_prompt,
-                messages=[{"role": "user", "content": text}],
+                messages=claude_messages,
                 timeout=15.0,
             )
             return res.content[0].text.strip()
@@ -401,6 +441,8 @@ def call_complex_layer(
         anthropic_key=anthropic_key,
         max_tokens=max_tokens,
         lang=detected_lang,
+        history=history,
+        preferred_model=preferred_model,
     )
 
 
@@ -458,7 +500,7 @@ def call_direct_model(
         try:
             from openai import OpenAI
             client = OpenAI(api_key=openai_key)
-            chosen_model = model or "gpt-4o"
+            chosen_model = model or models().openai_chat
             res = client.chat.completions.create(
                 model=chosen_model,
                 messages=[system_msg] + messages,
@@ -477,7 +519,7 @@ def call_direct_model(
         try:
             import anthropic as anthropic_sdk
             client = anthropic_sdk.Anthropic(api_key=anthropic_key)
-            chosen_model = model or "claude-sonnet-4-5"
+            chosen_model = model or models().anthropic_smart
             res = client.messages.create(
                 model=chosen_model,
                 max_tokens=max_tokens,
@@ -500,7 +542,7 @@ def call_direct_model(
                 base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
                 api_key=gemini_key,
             )
-            chosen_model = model or "gemini-2.5-flash"
+            chosen_model = model or models().gemini_chat[0]
             res = client.chat.completions.create(
                 model=chosen_model,
                 messages=[system_msg] + messages,
@@ -522,7 +564,7 @@ def call_direct_model(
                 base_url="https://api.perplexity.ai",
                 api_key=perplexity_key,
             )
-            chosen_model = model or "sonar"
+            chosen_model = model or models().perplexity_chat
             res = client.chat.completions.create(
                 model=chosen_model,
                 messages=[system_msg] + messages,
@@ -544,7 +586,7 @@ def call_direct_model(
                 base_url="https://api.deepseek.com/v1",
                 api_key=deepseek_key,
             )
-            chosen_model = model or "deepseek-chat"
+            chosen_model = model or models().deepseek_chat
             res = client.chat.completions.create(
                 model=chosen_model,
                 messages=[system_msg] + messages,

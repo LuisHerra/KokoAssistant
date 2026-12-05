@@ -4,6 +4,7 @@ from typing import Optional
 
 from koko.nlu.schemas import IntentType, ParsedIntent
 from koko.providers.base import BaseNLUProvider
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ Analyze user voice commands and output JSON:
   "response_text": "text response"
 }
 """
-        for g_model in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest"):
+        for g_model in (*models().gemini_chat, "gemini-flash-latest"):
             try:
                 response = self._client.chat.completions.create(
                     model=g_model,

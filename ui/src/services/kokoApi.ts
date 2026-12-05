@@ -74,7 +74,17 @@ export interface ProcessInputResponse {
   visualAction?: ActionVisualData;
   youtubeEmbed?: YouTubeEmbedData;
   popup?: string;
+  /** Dangerous action pending confirmation (see confirmAction). */
+  confirmation?: PendingConfirmation;
   error?: string;
+}
+
+export interface PendingConfirmation {
+  id: string;
+  tool: string;
+  title: string;
+  detail: string;
+  confirm_label: string;
 }
 
 export interface MacroData {
@@ -167,13 +177,54 @@ export function isEdgeTtsVoice(voice: string): boolean {
   return EDGE_TTS_VOICES.includes(voice) || voice.endsWith('Neural');
 }
 
+// ---------------------------------------------------------------------------
+// Authentication against the local daemon (see src/koko/service/ipc_auth.py).
+// The daemon writes a session token to ~/.koko/ipc_token; in Tauri we read it
+// with the `ipc_token` command. In a plain browser (Vite dev) it can be set
+// with localStorage.setItem('koko_ipc_token', '<token>').
+// ---------------------------------------------------------------------------
+let tokenPromise: Promise<string | null> | null = null;
+
+async function loadIpcToken(): Promise<string | null> {
+  if ('__TAURI_INTERNALS__' in window) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return (await invoke<string | null>('ipc_token')) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return localStorage.getItem('koko_ipc_token');
+}
+
+function getIpcToken(): Promise<string | null> {
+  tokenPromise ??= loadIpcToken();
+  return tokenPromise;
+}
+
+/** fetch against the daemon with `Authorization: Bearer`. On a 401, retries once with a fresh token. */
+export async function kokoFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const withAuth = async () => {
+    const token = await getIpcToken();
+    const headers = new Headers(init.headers);
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    return fetch(input, { ...init, headers });
+  };
+  let resp = await withAuth();
+  if (resp.status === 401) {
+    tokenPromise = null; // the daemon may have restarted with a new token
+    resp = await withAuth();
+  }
+  return resp;
+}
+
 export class KokoApiService {
   static baseUrl = 'http://127.0.0.1:8765';
 
   /** Returns true if the daemon is reachable. */
   public static async ping(): Promise<boolean> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/ping`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/ping`, {
         method: 'GET',
         signal: AbortSignal.timeout(2500),
       });
@@ -207,7 +258,7 @@ export class KokoApiService {
     verbosity?: string
   ): Promise<ProcessInputResponse> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/process_input`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/process_input`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -240,12 +291,27 @@ export class KokoApiService {
     });
   }
 
+  /** Approves or rejects a dangerous action left pending by processInput. */
+  public static async confirmAction(id: string, approved: boolean): Promise<ProcessInputResponse> {
+    try {
+      const response = await kokoFetch(`${this.baseUrl}/api/confirm_action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'confirm_action', payload: { id, approved } }),
+        signal: AbortSignal.timeout(60000),
+      });
+      return await response.json();
+    } catch (err) {
+      return { status: 'error', error: String(err), result_text: 'No he podido contactar con Koko.' };
+    }
+  }
+
   /**
    * Cancel an in-progress command or query.
    */
   public static async cancelQuery(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/cancel`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'cancel' }),
@@ -262,7 +328,7 @@ export class KokoApiService {
 
   public static async getStatus(): Promise<StatusResponse> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/get_status`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/get_status`, {
         method: 'GET',
         signal: AbortSignal.timeout(2000),
       });
@@ -283,7 +349,7 @@ export class KokoApiService {
 
   public static async getCoreMemory(): Promise<string> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/core_memory`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/core_memory`, {
         method: 'GET',
         signal: AbortSignal.timeout(3000),
       });
@@ -300,7 +366,7 @@ export class KokoApiService {
   public static async updateCoreMemory(memory: string): Promise<boolean> {
     localStorage.setItem('koko_core_memory', memory);
     try {
-      const response = await fetch(`${this.baseUrl}/api/core_memory`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/core_memory`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ memory }),
@@ -318,7 +384,7 @@ export class KokoApiService {
    */
   public static async toggleUltraMode(enabled?: boolean): Promise<{ status: string; ultra_mode: boolean }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/toggle_ultra_mode`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/toggle_ultra_mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_ultra_mode', payload: { enabled } }),
@@ -338,7 +404,7 @@ export class KokoApiService {
    */
   public static async toggleAutoUltra(enabled?: boolean): Promise<{ status: string; auto_ultra: boolean }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/toggle_auto_ultra`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/toggle_auto_ultra`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_auto_ultra', payload: { enabled } }),
@@ -358,7 +424,7 @@ export class KokoApiService {
    */
   public static async toggleGamingMode(enabled?: boolean): Promise<{ status: string; gaming_mode: boolean; mode: string }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/toggle_gaming_mode`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/toggle_gaming_mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_gaming_mode', payload: { enabled } }),
@@ -379,7 +445,7 @@ export class KokoApiService {
    */
   public static async updateGamingConfig(fields: { stt_model_gaming?: string }): Promise<{ status: string; updated?: Record<string, string> }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/update_gaming_config`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/update_gaming_config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'update_gaming_config', payload: fields }),
@@ -399,7 +465,7 @@ export class KokoApiService {
    */
   public static async toggleWakewordMode(enabled?: boolean): Promise<{ status: string; wakeword_mode: boolean }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/toggle_wakeword_mode`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/toggle_wakeword_mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_wakeword_mode', payload: { enabled } }),
@@ -419,7 +485,7 @@ export class KokoApiService {
    */
   public static async getMacros(): Promise<MacroData[]> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/macros`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/macros`, {
         method: 'GET',
         signal: AbortSignal.timeout(3000),
       });
@@ -442,7 +508,7 @@ export class KokoApiService {
       if (originalName) {
         payload.original_name = originalName;
       }
-      const response = await fetch(`${this.baseUrl}/api/macros`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/macros`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'macros', payload }),
@@ -463,7 +529,7 @@ export class KokoApiService {
    */
   public static async deleteMacro(name: string): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/macros`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/macros`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'macros', payload: { action: 'delete', name } }),
@@ -484,7 +550,7 @@ export class KokoApiService {
    */
   public static async getSessions(): Promise<{ sessions: SessionItem[]; activeSessionId?: string }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/sessions`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/sessions`, {
         method: 'GET',
         signal: AbortSignal.timeout(5000),
       });
@@ -506,7 +572,7 @@ export class KokoApiService {
    */
   public static async createSession(title?: string): Promise<{ success: boolean; sessionId?: string; title?: string }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/sessions/new`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/sessions/new`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'sessions', payload: { action: 'create', title } }),
@@ -531,7 +597,7 @@ export class KokoApiService {
    */
   public static async restoreSession(sessionId: string): Promise<{ success: boolean; session?: SessionItem }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/sessions/restore`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/sessions/restore`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'sessions', payload: { action: 'restore', session_id: sessionId } }),
@@ -555,7 +621,7 @@ export class KokoApiService {
    */
   public static async deleteSession(sessionId: string): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/sessions/${sessionId}`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/sessions/${sessionId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'sessions', payload: { action: 'delete', session_id: sessionId } }),
@@ -576,7 +642,7 @@ export class KokoApiService {
    */
   public static async getWakewords(): Promise<string[]> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/wakewords`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/wakewords`, {
         method: 'GET',
         signal: AbortSignal.timeout(5000),
       });
@@ -595,7 +661,7 @@ export class KokoApiService {
    */
   public static async setWakewords(wakewords: string[]): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/wakewords`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/wakewords`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'wakewords', payload: { wakewords } }),
@@ -616,7 +682,7 @@ export class KokoApiService {
    */
   public static async calibrateMic(): Promise<{ success: boolean; threshold?: number; message?: string }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/calibrate_mic`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/calibrate_mic`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'calibrate_mic', payload: {} }),
@@ -643,7 +709,7 @@ export class KokoApiService {
    */
   public static async synthesizeTts(text: string, voice: string): Promise<string | null> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/tts`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/tts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'tts', payload: { text, voice } }),
@@ -680,7 +746,7 @@ export class KokoApiService {
       const audio_base64 = await base64Promise;
       const targetLang = language || localStorage.getItem('koko_stt_language') || 'es';
 
-      const response = await fetch(`${this.baseUrl}/api/stt`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/stt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'stt', payload: { audio_base64, language: targetLang } }),
@@ -709,7 +775,7 @@ export class KokoApiService {
     fs_scope?: string;
   }): Promise<{ status: string; updated?: any }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/update_assistant_config`, {
+      const response = await kokoFetch(`${this.baseUrl}/api/update_assistant_config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'update_assistant_config', payload: config }),
@@ -743,7 +809,7 @@ export class KokoApiService {
   // ── Extensions API ────────────────────────────────────────────────────────
   public static async listExtensions(): Promise<ExtensionItem[]> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/extensions`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/extensions`, {
         method: 'GET',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(5000),
@@ -762,7 +828,7 @@ export class KokoApiService {
 
   public static async toggleExtension(id: string, enabled?: boolean): Promise<boolean> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/extensions`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/extensions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -785,7 +851,7 @@ export class KokoApiService {
 
   public static async configureExtension(id: string, config: Record<string, any>): Promise<ExtensionItem | null> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/extensions`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/extensions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -808,7 +874,7 @@ export class KokoApiService {
 
   public static async testExtension(id: string): Promise<{ success: boolean; message: string }> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/extensions`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/extensions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -834,7 +900,7 @@ export class KokoApiService {
   public static async stopAudio(): Promise<boolean> {
 
     try {
-      const resp = await fetch(`${this.baseUrl}/api/stop_audio`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/stop_audio`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'stop_audio' }),
@@ -853,7 +919,7 @@ export class KokoApiService {
   public static async openUrl(url: string): Promise<boolean> {
     if (!url) return false;
     try {
-      const resp = await fetch(`${this.baseUrl}/api/open_url`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/open_url`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'open_url', url }),
@@ -874,7 +940,7 @@ export class KokoApiService {
    */
   public static async getProfiles(): Promise<{ profiles: UserProfile[]; active_profile?: UserProfile }> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/profiles`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/profiles`, {
         method: 'GET',
         signal: AbortSignal.timeout(3000),
       });
@@ -895,7 +961,7 @@ export class KokoApiService {
    */
   public static async setActiveProfile(profileId: string): Promise<UserProfile | null> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/set_active_profile`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/set_active_profile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'set_active_profile', profile_id: profileId }),
@@ -918,7 +984,7 @@ export class KokoApiService {
    */
   public static async saveProfile(profile: Partial<UserProfile>): Promise<UserProfile | null> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/save_profile`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/save_profile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'save_profile', profile }),
@@ -941,7 +1007,7 @@ export class KokoApiService {
    */
   public static async deleteProfile(profileId: string): Promise<boolean> {
     try {
-      const resp = await fetch(`${this.baseUrl}/api/delete_profile`, {
+      const resp = await kokoFetch(`${this.baseUrl}/api/delete_profile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'delete_profile', profile_id: profileId }),

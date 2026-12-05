@@ -16,6 +16,7 @@ import logging
 import os
 from pathlib import Path
 from typing import Optional
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def _transcribe_short(wav_bytes: bytes, model_name: str = "medium") -> str:
             client = Groq(api_key=groq_key)
             transcription = client.audio.transcriptions.create(
                 file=("response.wav", io.BytesIO(wav_bytes)),
-                model="whisper-large-v3-turbo",
+                model=models().groq_stt,
                 language=None,  # auto-detect
             )
             return transcription.text.strip().lower()

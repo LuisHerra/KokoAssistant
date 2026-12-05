@@ -74,14 +74,20 @@ def main():
         ("pyttsx3", "pyttsx3"),
         ("openai", "openai"),
         ("psutil", "psutil"),
+        ("pyautogui", "pyautogui"),
+        ("pyperclip", "pyperclip"),
+        ("keyboard", "keyboard"),
     ]
 
     optional_pkgs = [
+        ("groq", "groq (Groq API oficial)"),
+        ("yt_dlp", "yt-dlp (Descarga multimedia)"),
         ("anthropic", "anthropic (Claude)"),
         ("openwakeword", "openwakeword (Wakeword local)"),
         ("pycaw", "pycaw (Control de volumen Windows)"),
         ("mss", "mss (Captura de pantalla visual)"),
         ("PIL", "pillow (Procesamiento de imagenes)"),
+        ("soundfile", "soundfile (Procesamiento de audio WAV)"),
     ]
 
     import importlib.util

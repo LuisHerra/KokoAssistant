@@ -17,14 +17,20 @@ import subprocess
 import time
 from typing import Any, Dict, Optional
 
-import pyautogui
-import pyperclip
+try:
+    import pyautogui
+    pyautogui.FAILSAFE = False   # Disable corner-of-screen abort for unattended use
+except ImportError:
+    pyautogui = None
+
+try:
+    import pyperclip
+except ImportError:
+    pyperclip = None
 
 from koko.tools.base import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
-
-pyautogui.FAILSAFE = False   # Disable corner-of-screen abort for unattended use
 
 # ----- Target URL map --------------------------------------------------------
 TARGET_URLS: Dict[str, str] = {
@@ -70,6 +76,10 @@ def _paste_and_send(text: str, wait_seconds: float = 4.5) -> bool:
     Waits for the browser tab to load, then pastes text from clipboard and sends.
     Returns True on success.
     """
+    if pyautogui is None or pyperclip is None:
+        logger.warning("[BrowserAutomation] pyautogui o pyperclip no están disponibles.")
+        return False
+
     # Save current clipboard to restore later if needed
     try:
         previous_clip = pyperclip.paste()

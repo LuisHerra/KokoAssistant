@@ -52,8 +52,21 @@ class KokoCLIClient:
             persona=JARVIS_PROFILE,
             on_response_speak=self._handle_speak if not output_json else None,
             play_audio=play_audio,
+            # Dangerous actions: ask in the terminal if there's an interactive user.
+            # Without a TTY (e.g. JSON subprocess from the daemon) the action is left
+            # pending and never executes on its own.
+            on_confirm_action=self._confirm_in_terminal if (not output_json and sys.stdin.isatty()) else None,
         )
         self.continuous_pipeline: Optional[ContinuousVoicePipeline] = None
+
+    @staticmethod
+    def _confirm_in_terminal(info: dict) -> bool:
+        print_msg(f"[bold yellow]{info.get('title', '¿Confirmar?')}[/bold yellow] {info.get('detail', '')}")
+        try:
+            answer = input(f"  {info.get('confirm_label', 'Confirmar')}? [s/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        return answer in ("s", "si", "sí", "y", "yes")
 
     def _handle_speak(self, text: str):
         print_msg(f"[bold cyan]Koko:[/bold cyan] {text}")

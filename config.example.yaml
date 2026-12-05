@@ -89,3 +89,19 @@ macros:
     commands:
       - pon el volumen al 40%
       - pon música
+
+# Cloud model IDs (BYOK). Uncomment to change any of them without touching code.
+# Lists are fallback chains, tried in order.
+# models:
+#   anthropic_fast: claude-haiku-4-5-20251001
+#   anthropic_smart: claude-sonnet-4-5
+#   groq_chat: [llama-3.3-70b-versatile, llama-3.1-8b-instant]
+#   groq_nlu: [llama-3.3-70b-versatile, openai/gpt-oss-20b]
+#   groq_stt: whisper-large-v3-turbo
+#   gemini_chat: [gemini-2.5-flash, gemini-3.5-flash-lite]
+#   gemini_lite: gemini-3.5-flash-lite
+#   gemini_research: gemini-3.5-flash-lite
+#   gemini_vision: [gemini-3.5-flash-lite, gemini-2.5-flash]
+#   openai_chat: gpt-4o
+#   perplexity_chat: sonar
+#   deepseek_chat: deepseek-chat

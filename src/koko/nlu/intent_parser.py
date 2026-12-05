@@ -7,6 +7,7 @@ from typing import Optional, Union
 from koko.core.macro_manager import MacroManager
 from koko.nlu.schemas import IntentType, ParsedIntent
 from koko.nlu.syntactic_analyzer import SyntacticAnalyzer
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
@@ -1078,7 +1079,7 @@ class IntentParser:
                     # Build messages: history turns + current query
                     anthropic_messages = [*nlu_history, {"role": "user", "content": text}]
                     res = client.messages.create(
-                        model="claude-haiku-4-5-20251001",
+                        model=models().anthropic_fast,
                         system=system_prompt,
                         messages=anthropic_messages,
                         max_tokens=800,
@@ -1105,9 +1106,9 @@ class IntentParser:
                     # For multi-intent, llama-3.3-70b produces cleaner JSON arrays than gpt-oss-20b.
                     # For single-intent, gpt-oss-20b is faster and supports json_object mode.
                     groq_model_order = (
-                        ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"]
+                        list(models().groq_nlu)
                         if multi else
-                        ["openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+                        list(reversed(models().groq_nlu))
                     )
                     for g_model in groq_model_order:
                         try:
@@ -1146,7 +1147,7 @@ class IntentParser:
                         {"role": "user", "content": text}
                     ]
                     res = client.chat.completions.create(
-                        model="gemini-2.0-flash-lite",
+                        model=models().gemini_lite,
                         messages=gemini_messages,
                         max_tokens=800,
                         timeout=4.0
@@ -1222,7 +1223,7 @@ class IntentParser:
                     import anthropic
                     client = anthropic.Anthropic(api_key=self.anthropic_api_key)
                     res = client.messages.create(
-                        model="claude-haiku-4-5-20251001",
+                        model=models().anthropic_fast,
                         max_tokens=800,
                         system=system_prompt,
                         messages=[*conv_history, {"role": "user", "content": text}],
@@ -1238,7 +1239,7 @@ class IntentParser:
                 try:
                     from openai import OpenAI
                     client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=self.groq_api_key)
-                    for g_model in ["llama-3.3-70b-versatile", "openai/gpt-oss-20b"]:
+                    for g_model in models().groq_nlu:
                         try:
                             res = client.chat.completions.create(
                                 model=g_model,
@@ -1266,7 +1267,7 @@ class IntentParser:
                         api_key=self.gemini_api_key
                     )
                     res = client.chat.completions.create(
-                        model="gemini-2.0-flash-lite",
+                        model=models().gemini_lite,
                         messages=[
                             {"role": "system", "content": system_prompt},
                             *conv_history,

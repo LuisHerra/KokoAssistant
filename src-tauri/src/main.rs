@@ -164,25 +164,11 @@ fn spawn_daemon() -> Option<Child> {
 }
 
 
+mod island;
+mod media;
+
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-
-#[tauri::command]
-fn show_file_transfer_toast(app: tauri::AppHandle, transfer: serde_json::Value) {
-    if let Some(toast_win) = app.get_webview_window("toast") {
-        if let Ok(Some(monitor)) = toast_win.current_monitor() {
-            let screen_size = monitor.size();
-            let screen_pos = monitor.position();
-            let win_size = toast_win.outer_size().unwrap_or(tauri::PhysicalSize::new(440, 210));
-            let x = screen_pos.x + (screen_size.width as i32 - win_size.width as i32) - 24;
-            let y = screen_pos.y + 24;
-            let _ = toast_win.set_position(tauri::PhysicalPosition::new(x, y));
-        }
-        let _ = toast_win.show();
-        let _ = toast_win.set_always_on_top(true);
-        let _ = toast_win.emit("show-file-transfer-toast", transfer);
-    }
-}
 
 /// Clear the stored WebView2 permission decisions for this app so that the
 /// microphone (or camera) prompt appears again on next launch.
@@ -244,44 +230,37 @@ fn kill_child_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Registers a custom shortcut that opens the island in compose mode.
 #[tauri::command]
 fn register_toggle_hotkey(app: tauri::AppHandle, hotkey: String) -> bool {
     use std::str::FromStr;
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-
-    if let Ok(shortcut) = Shortcut::from_str(&hotkey) {
-        let app_handle = app.clone();
-        let res = app.global_shortcut().on_shortcut(shortcut, move |_app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed {
-                if let Some(main_win) = app_handle.get_webview_window("main") {
-                    let is_vis = main_win.is_visible().unwrap_or(false);
-                    if is_vis {
-                        let _ = main_win.emit("quick-window-close-requested", ());
-                        let win_clone = main_win.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(300));
-                            let _ = win_clone.hide();
-                        });
-                    } else {
-                        if let Ok(Some(monitor)) = main_win.current_monitor() {
-                            let screen_size = monitor.size();
-                            let screen_pos = monitor.position();
-                            let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(820, 580));
-                            let x = screen_pos.x + ((screen_size.width as i32 - win_size.width as i32) / 2);
-                            let y = screen_pos.y + screen_size.height as i32 - win_size.height as i32;
-                            let _ = main_win.set_position(tauri::PhysicalPosition::new(x, y));
-                        }
-                        let _ = main_win.show();
-                        let _ = main_win.set_focus();
-                        let _ = main_win.emit("quick-window-shown", ());
+    match Shortcut::from_str(&hotkey) {
+        Ok(shortcut) => {
+            let app_handle = app.clone();
+            app.global_shortcut()
+                .on_shortcut(shortcut, move |_app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        island::open_compose(&app_handle);
                     }
-                }
-            }
-        });
-        res.is_ok()
-    } else {
-        false
+                })
+                .is_ok()
+        }
+        Err(_) => false,
     }
+}
+
+/// Session token for the Python daemon (written by the daemon to ~/.koko/ipc_token on startup).
+/// Read on every call: if the daemon restarts, the token changes.
+#[tauri::command]
+fn ipc_token() -> Option<String> {
+    if let Ok(t) = std::env::var("KOKO_IPC_TOKEN") {
+        if !t.trim().is_empty() {
+            return Some(t.trim().to_string());
+        }
+    }
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+    let path = PathBuf::from(home).join(".koko").join("ipc_token");
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 #[tauri::command]
@@ -302,64 +281,50 @@ fn main() {
     let daemon_exit = Arc::clone(&daemon);
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![show_file_transfer_toast, reset_mic_permissions, register_toggle_hotkey, exit_app])
+        .manage(island::IslandHit::default())
+        .invoke_handler(tauri::generate_handler![
+            reset_mic_permissions,
+            register_toggle_hotkey,
+            exit_app,
+            ipc_token,
+            island::island_set_hit_rect,
+            media::media_now_playing,
+            media::media_control,
+            media::media_volume
+        ])
         .setup(|app| {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.set_shadow(false);
-
-                // Initial position at bottom center
-                if let Ok(Some(monitor)) = main_win.current_monitor() {
-                    let screen_size = monitor.size();
-                    let screen_pos = monitor.position();
-                    let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(780, 520));
-                    let x = screen_pos.x + ((screen_size.width as i32 - win_size.width as i32) / 2);
-                    let y = screen_pos.y + screen_size.height as i32 - win_size.height as i32;
-                    let _ = main_win.set_position(tauri::PhysicalPosition::new(x, y));
-                }
+            // Koko Island: arriba en el centro, con click-through fuera de la forma
+            if let Some(island_win) = app.get_webview_window(island::LABEL) {
+                let _ = island_win.set_shadow(false);
+                island::position(&island_win);
+                let _ = island_win.set_ignore_cursor_events(true);
+                island::spawn_hit_test(app.handle().clone(), app.state::<island::IslandHit>().inner().clone());
             }
 
-            // Position toast popup window at top right of the screen
-            if let Some(toast_win) = app.get_webview_window("toast") {
-                let _ = toast_win.set_shadow(false);
-                if let Ok(Some(monitor)) = toast_win.current_monitor() {
-                    let screen_size = monitor.size();
-                    let screen_pos = monitor.position();
-                    let win_size = toast_win.outer_size().unwrap_or(tauri::PhysicalSize::new(440, 210));
-                    let x = screen_pos.x + (screen_size.width as i32 - win_size.width as i32) - 24;
-                    let y = screen_pos.y + 24;
-                    let _ = toast_win.set_position(tauri::PhysicalPosition::new(x, y));
-                }
-            }
-
-            // Register shortcut: Ctrl+Shift+K to toggle spotlight dock
-            let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
-            let app_handle = app.handle().clone();
-
-            let _ = app.global_shortcut().on_shortcut(shortcut, move |_app, _shortcut, event| {
+            // Demo: Ctrl+Alt+I avanza por los estados de la isla (Ctrl+Alt+K es el atajo del portapapeles)
+            let demo_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyI);
+            let app_handle_demo = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(demo_shortcut, move |_app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
-                    if let Some(main_win) = app_handle.get_webview_window("main") {
-                        let is_vis = main_win.is_visible().unwrap_or(false);
-                        if is_vis {
-                            let _ = main_win.emit("quick-window-close-requested", ());
-                            let win_clone = main_win.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(300));
-                                let _ = win_clone.hide();
-                            });
-                        } else {
-                            if let Ok(Some(monitor)) = main_win.current_monitor() {
-                                let screen_size = monitor.size();
-                                let screen_pos = monitor.position();
-                                let win_size = main_win.outer_size().unwrap_or(tauri::PhysicalSize::new(820, 580));
-                                let x = screen_pos.x + ((screen_size.width as i32 - win_size.width as i32) / 2);
-                                let y = screen_pos.y + screen_size.height as i32 - win_size.height as i32;
-                                let _ = main_win.set_position(tauri::PhysicalPosition::new(x, y));
-                            }
-                            let _ = main_win.show();
-                            let _ = main_win.set_focus();
-                            let _ = main_win.emit("quick-window-shown", ());
-                        }
-                    }
+                    let _ = app_handle_demo.emit_to(island::LABEL, "island:demo-next", ());
+                }
+            });
+
+            // Ctrl+Shift+K: the island opens in compose mode (text or voice)
+            let compose_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
+            let app_handle_compose = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(compose_shortcut, move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    island::open_compose(&app_handle_compose);
+                }
+            });
+
+            // Ctrl+Shift+M: the island opens already listening (voice, live transcription)
+            let dictate_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
+            let app_handle_dictate = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(dictate_shortcut, move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    island::open_dictate(&app_handle_dictate);
                 }
             });
 
@@ -368,9 +333,7 @@ fn main() {
             let app_handle_stop = app.handle().clone();
             let _ = app.global_shortcut().on_shortcut(stop_shortcut_x, move |_app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
-                    if let Some(main_win) = app_handle_stop.get_webview_window("main") {
-                        let _ = main_win.emit("stop-speech", ());
-                    }
+                    let _ = app_handle_stop.emit_to(island::LABEL, "stop-speech", ());
                 }
             });
 
@@ -379,9 +342,7 @@ fn main() {
             let app_handle_stop2 = app.handle().clone();
             let _ = app.global_shortcut().on_shortcut(stop_shortcut_s, move |_app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
-                    if let Some(main_win) = app_handle_stop2.get_webview_window("main") {
-                        let _ = main_win.emit("stop-speech", ());
-                    }
+                    let _ = app_handle_stop2.emit_to(island::LABEL, "stop-speech", ());
                 }
             });
 
@@ -389,12 +350,19 @@ fn main() {
         })
         .on_window_event(move |window, event| {
             match event {
+                // Z-order: when you switch to another app, the island drops behind it
+                tauri::WindowEvent::Focused(false) if window.label() == island::LABEL => {
+                    let _ = window.set_always_on_top(false);
+                }
+                tauri::WindowEvent::Focused(true) if window.label() == island::LABEL => {
+                    let _ = window.set_always_on_top(true);
+                }
                 tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                    if window.label() == "main" {
+                    if window.label() == island::LABEL {
                         if let Ok(mut guard) = daemon_cleanup.lock() {
                             if let Some(ref mut child) = *guard {
                                 kill_child_tree(child);
-                                println!("[KokoTauri] Daemon and child processes terminated on main window close.");
+                                println!("[KokoTauri] Daemon and child processes terminated on island close.");
                             }
                         }
                         std::process::exit(0);

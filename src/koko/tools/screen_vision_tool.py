@@ -18,16 +18,13 @@ from typing import Any, Dict, List, Optional
 from PIL import Image
 
 from koko.tools.base import BaseTool, ToolResult
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
 # Ultra-fast low-latency vision models on Google AI
-GEMINI_VISION_MODELS = [
-    "gemini-2.0-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.5-flash",
-    "gemini-1.5-flash",
-]
+# (configurable in config.yaml → models.gemini_vision)
+GEMINI_VISION_MODELS = list(models().gemini_vision)
 
 _session = requests.Session()
 

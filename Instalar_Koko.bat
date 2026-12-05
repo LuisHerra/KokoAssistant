@@ -13,11 +13,11 @@ where python >nul 2>&1
 if %errorlevel% neq 0 (
     echo [ERROR] No se ha encontrado Python en tu sistema.
     echo.
-    echo Por favor descarga e instala Python (recomendado 3.10 o 3.11) desde:
+    echo Por favor descarga e instala Python - version recomendada 3.10 o 3.11 - desde:
     echo https://www.python.org/downloads/
     echo.
     echo IMPORTANTE: Durante la instalacion, asegurate de marcar la casilla:
-    echo   [x] "Add python.exe to PATH"
+    echo   [x] Add python.exe to PATH
     echo.
     pause
     exit /b 1

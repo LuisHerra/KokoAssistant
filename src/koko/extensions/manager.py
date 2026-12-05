@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from koko.extensions.base import BaseExtension
 from koko.extensions.calendar_extension import CalendarExtension
+from koko.extensions.elevenlabs_extension import ElevenLabsExtension
 from koko.extensions.email_extension import EmailExtension, GmailExtension
 from koko.extensions.external_ai_extension import ExternalAIExtension
 from koko.extensions.finance_extension import FinanceCryptoExtension
@@ -55,6 +56,7 @@ class ExtensionManager:
             CalendarExtension(),
             NotionExtension(),
             HomeAssistantExtension(),
+            ElevenLabsExtension(),
             WebhookExtension(),
             # ── KokoEnvironment Suite ─────────────────────────────
             KokoMusicExtension(),

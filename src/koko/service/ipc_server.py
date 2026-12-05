@@ -14,6 +14,7 @@ import speech_recognition as sr
 
 from koko.config import load_config
 from koko.pipeline.orchestrator import KokoOrchestrator
+from koko.service import ipc_auth
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,8 @@ class KokoIPCServer:
         self.host = host
         self.port = port
         self.server: Optional[asyncio.Server] = None
+        # Session token: required for every action except `ping` (see ipc_auth)
+        self.token: str = ipc_auth.new_token()
 
         # Lazy orchestrator — initialised once and reused.
         # play_audio=False: the daemon must NOT play TTS through speakers;
@@ -109,7 +112,10 @@ class KokoIPCServer:
                     msg = json.loads(line_str)
                     action = msg.get("action")
                     payload = msg.get("payload", {})
-                    response = await self._process_action_safe(action, payload)
+                    if action not in ipc_auth.PUBLIC_ACTIONS and not ipc_auth.raw_token_valid(self.token, msg.get("token")):
+                        response = {"status": "error", "error": "unauthorized"}
+                    else:
+                        response = await self._process_action_safe(action, payload)
                 except Exception as e:
                     logger.error(f"Error handling IPC client request: {e}")
                     response = {"status": "error", "error": str(e)}
@@ -126,24 +132,39 @@ class KokoIPCServer:
 
             # Read remaining HTTP headers
             content_length = 0
+            headers: dict[str, str] = {}
             while True:
                 h_line = await reader.readline()
                 h_str = h_line.decode("utf-8", errors="ignore").strip()
                 if not h_str:
                     break
+                if ":" in h_str:
+                    h_name, h_val = h_str.split(":", 1)
+                    headers[h_name.strip().lower()] = h_val.strip()
                 if h_str.lower().startswith("content-length:"):
                     try:
                         content_length = int(h_str.split(":", 1)[1].strip())
                     except ValueError:
                         pass
 
-            # CORS preflight
+            # ── Security: Host (DNS rebinding) and Origin (browser pages) ──
+            origin = headers.get("origin")
+            if not ipc_auth.host_allowed(headers.get("host")) or not ipc_auth.origin_allowed(origin):
+                logger.warning(f"[IPC] Rejected request: host={headers.get('host')!r} origin={origin!r}")
+                await self._write_http_error(writer, 403, "Forbidden", None)
+                break
+            cors = (
+                f"Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\n" if origin else ""
+            )
+
+            # CORS preflight (only reaches here if the origin is allowed)
             if http_method == "OPTIONS":
                 cors_resp = (
                     "HTTP/1.1 204 No Content\r\n"
-                    "Access-Control-Allow-Origin: *\r\n"
+                    f"{cors}"
                     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                    "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+                    "Access-Control-Allow-Headers: Content-Type, Authorization, X-Koko-Token\r\n"
+                    "Access-Control-Max-Age: 600\r\n"
                     "Connection: close\r\n\r\n"
                 )
                 writer.write(cors_resp.encode("utf-8"))
@@ -239,6 +260,9 @@ class KokoIPCServer:
                 payload = {}
 
 
+            elif url_path in ("/api/confirm_action", "/confirm_action"):
+                action = "confirm_action"
+                payload = body.get("payload", body)
             elif url_path in ("/api/ping", "/ping"):
                 action = "ping"
                 payload = {}
@@ -246,6 +270,11 @@ class KokoIPCServer:
                 # Fallback: read action from JSON body
                 action = body.get("action", "get_status" if http_method == "GET" else "process_input")
                 payload = body.get("payload", body)
+
+            # ── Security: token required except for public actions ──
+            if action not in ipc_auth.PUBLIC_ACTIONS and not ipc_auth.token_valid(self.token, headers):
+                await self._write_http_error(writer, 401, "Unauthorized", cors)
+                break
 
             # Execute action with timeout to prevent blocking asyncio loop
             response_data = await self._process_action_safe(action, payload)
@@ -255,8 +284,11 @@ class KokoIPCServer:
                 transfer_val = response_data.get("transfer") or (response_data.get("data") or {}).get("transfer")
                 youtube_embed_val = response_data.get("youtube_embed") or (response_data.get("data") or {}).get("youtube_embed")
                 popup_val = response_data.get("popup") or (response_data.get("data") or {}).get("popup")
+                confirmation_val = response_data.get("confirmation") or (response_data.get("data") or {}).get("confirmation")
                 if "data" in response_data:
                     response_data = {k: v for k, v in response_data.items() if k != "data"}
+                if confirmation_val:
+                    response_data["confirmation"] = confirmation_val
                 if transfer_val:
                     response_data["transfer"] = transfer_val
                 if youtube_embed_val:
@@ -271,8 +303,7 @@ class KokoIPCServer:
             headers = (
                 "HTTP/1.1 200 OK\r\n"
                 "Content-Type: application/json\r\n"
-                "Access-Control-Allow-Origin: *\r\n"
-                "Access-Control-Allow-Headers: Content-Type\r\n"
+                f"{cors}"
                 f"Content-Length: {len(json_bytes)}\r\n"
                 "Connection: close\r\n\r\n"
             )
@@ -290,6 +321,19 @@ class KokoIPCServer:
             await writer.wait_closed()
         except Exception:
             pass
+
+    @staticmethod
+    async def _write_http_error(writer: asyncio.StreamWriter, code: int, reason: str, cors: Optional[str]):
+        body = json.dumps({"status": "error", "error": reason.lower()}).encode("utf-8")
+        head = (
+            f"HTTP/1.1 {code} {reason}\r\n"
+            "Content-Type: application/json\r\n"
+            f"{cors or ''}"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        writer.write(head.encode("utf-8") + body)
+        await writer.drain()
 
     # ── Safe action wrapper with timeout ──────────────────────────────────────
     async def _process_action_safe(self, action: str, payload: dict) -> dict:
@@ -317,6 +361,20 @@ class KokoIPCServer:
     def _process_action(self, action: str, payload: dict) -> dict:
         if action == "ping":
             return {"status": "ok", "message": "pong"}
+
+        elif action == "confirm_action":
+            # Resolves a dangerous action left pending by process_input
+            if self._orchestrator is None:
+                return {"status": "error", "error": "orchestrator_unavailable"}
+            cid = str(payload.get("id", ""))
+            approved = payload.get("approved") is True  # only an explicit True approves
+            res = self._orchestrator.confirm_pending(cid, approved)
+            return {
+                "status": "ok" if res.success else "error",
+                "result_text": res.result_text,
+                "error": res.error,
+                "transfer": (res.data or {}).get("transfer"),
+            }
 
         elif action == "tts":
             return self._synthesize_tts(payload)
@@ -347,6 +405,7 @@ class KokoIPCServer:
                         "transfer": res_data.get("transfer"),
                         "youtube_embed": res_data.get("youtube_embed"),
                         "popup": res_data.get("popup"),
+                        "confirmation": res_data.get("confirmation"),
                         "data": res_data,
                         "error": getattr(res, "error", None),
                     }
@@ -901,13 +960,19 @@ class KokoIPCServer:
         if not text:
             return {"status": "error", "error": "No text provided"}
         try:
-            from koko.providers.tts_provider import EdgeTTSProvider
-            provider = EdgeTTSProvider(voice=voice)
-            audio_bytes = provider.synthesize(text)
+            # Same selector as the orchestrator (ElevenLabs if the plugin is on → Edge → pyttsx3)
+            if self._orchestrator is not None and hasattr(self._orchestrator.tts_provider, "last_engine"):
+                provider = self._orchestrator.tts_provider
+                audio_bytes = provider.synthesize(text, voice=voice)
+                engine = provider.last_engine
+            else:
+                from koko.providers.tts_provider import EdgeTTSProvider
+                audio_bytes = EdgeTTSProvider(voice=voice).synthesize(text)
+                engine = "edge"
             if not audio_bytes:
                 return {"status": "error", "error": "TTS synthesis returned empty audio"}
             audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
-            return {"status": "ok", "audio_base64": audio_b64, "voice": voice}
+            return {"status": "ok", "audio_base64": audio_b64, "voice": voice, "engine": engine}
         except Exception as e:
             logger.error(f"[IPC TTS] Synthesis error: {e}")
             return {"status": "error", "error": str(e)}
@@ -1000,6 +1065,7 @@ class KokoIPCServer:
                 self.server = await asyncio.start_server(
                     self.handle_client, self.host, self.port, reuse_address=True
                 )
+                ipc_auth.save_token(self.token)
                 logger.info(f"Koko Daemon IPC Server running on tcp://{self.host}:{self.port}")
                 try:
                     async with self.server:

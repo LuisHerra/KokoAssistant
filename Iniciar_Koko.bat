@@ -13,7 +13,7 @@ if not exist ".venv\Scripts\python.exe" (
     echo [AVISO] No se ha encontrado el entorno virtual '.venv'.
     echo Es necesario instalar las dependencias antes del primer uso.
     echo.
-    set /p "DO_INSTALL=Deseas ejecutar el instalador automatico ahora? (S/N): "
+    set /p "DO_INSTALL=Deseas ejecutar el instalador automatico ahora? [S/N]: "
     if /i "%DO_INSTALL%"=="S" (
         call Instalar_Koko.bat
     ) else (

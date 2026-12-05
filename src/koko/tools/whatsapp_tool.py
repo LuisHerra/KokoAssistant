@@ -23,13 +23,15 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
-import pyautogui
+try:
+    import pyautogui
+    pyautogui.FAILSAFE = False
+except ImportError:
+    pyautogui = None
 
 from koko.tools.base import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
-
-pyautogui.FAILSAFE = False
 
 CHROME_PATHS: List[str] = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -157,6 +159,10 @@ def _send_with_focus(max_wait: float = 35.0) -> bool:
     3. Click input using coordinates relative to the Chrome window rect.
     4. Send Enter via low-level SendInput.
     """
+    if pyautogui is None:
+        logger.warning("[WhatsApp] pyautogui no está instalado.")
+        return False
+
     time.sleep(3.5)
     hwnd = _find_whatsapp_chrome_hwnd(timeout=max_wait - 3.5)
 

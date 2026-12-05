@@ -12,24 +12,10 @@
   "app": {
     "windows": [
       {
-        "label": "main",
-        "title": "Koko Assistant",
-        "width": 820,
-        "height": 580,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "center": false,
-        "alwaysOnTop": true,
-        "visible": true,
-        "skipTaskbar": false
-      },
-      {
-        "label": "toast",
-        "title": "Koko File Transfer",
-        "width": 440,
-        "height": 210,
+        "label": "island",
+        "title": "Koko Island",
+        "width": 680,
+        "height": 500,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -37,8 +23,9 @@
         "center": false,
         "alwaysOnTop": true,
         "visible": false,
+        "focus": false,
         "skipTaskbar": true,
-        "url": "index.html?window=toast"
+        "url": "index.html?window=island"
       }
     ]
   },

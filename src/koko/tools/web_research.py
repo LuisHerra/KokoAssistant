@@ -36,6 +36,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 from koko.tools.base import BaseTool, ToolResult
+from koko.providers.models import models
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ def needs_search_llm(
             import anthropic as _anthropic
             client = _anthropic.Anthropic(api_key=_anthropic_key)
             res = client.messages.create(
-                model="claude-haiku-4-5-20251001",
+                model=models().anthropic_fast,
                 max_tokens=5,
                 system=system_msg,
                 messages=[{"role": "user", "content": text}],
@@ -204,7 +205,7 @@ def needs_search_llm(
     if _gemini_key:
         try:
             payload = _json.dumps({
-                "model": "gemini-3.5-flash-lite",
+                "model": models().gemini_research,
                 "messages": [
                     {"role": "system", "content": system_msg},
                     {"role": "user", "content": text}

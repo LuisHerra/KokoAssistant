@@ -54,3 +54,8 @@ target/
 # OS
 Thumbs.db
 Desktop.ini
+
+# Generated / personal data
+PyWhatKit_DB.txt
+*.timestamp-*.mjs
+

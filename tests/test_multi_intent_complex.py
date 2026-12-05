@@ -170,7 +170,7 @@ class TestComplexMultiIntent(unittest.TestCase):
 
     # ── 7. Orchestrator: Dependency-Aware Pipeline Execution ─────────────────
     def test_orchestrator_dependency_data_binding_execution(self):
-        orchestrator = KokoOrchestrator(play_audio=False)
+        orchestrator = KokoOrchestrator(play_audio=False, on_confirm_action=lambda info: True)  # Phase 0: user approves
 
         def mock_dispatch(parsed_intent):
             if parsed_intent.intent == IntentType.FILE_OPS:

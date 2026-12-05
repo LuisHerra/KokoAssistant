@@ -102,41 +102,14 @@ class KokoAccountTool(BaseTool):
         return ToolResult(success=False, result_text=msg)
 
     # ── Service handlers (stubs ready for real API integration) ───────────────
-    def _kokomusic(self, params: Dict, lang: str) -> ToolResult:
-        raw = params.get("raw", "")
-        # Extract song/artist from raw text
+    def _pending(self, params: Dict, lang: str) -> ToolResult:
+        """Phase 0: the token exists but the real integration isn't implemented yet. We don't make up a result."""
+        sid = params.get("service", "").lower().replace("-", "_")
+        svc = _SERVICES.get(sid, {}).get("name", sid or "?")
         if lang == "en":
-            msg = f"kokoMusic: I'll process '{raw}'. (API integration pending)"
+            msg = f"{svc} is linked, but Koko can't operate it yet. The integration is coming with the ecosystem connectors."
         else:
-            msg = f"kokoMusic: Procesando '{raw}'. (Integración API pendiente)"
-        return ToolResult(success=True, result_text=msg, data={"service": "kokomusic", "raw": raw})
+            msg = f"{svc} está vinculado, pero Koko todavía no puede manejarlo. La integración llegará con los conectores del ecosistema."
+        return ToolResult(success=False, result_text=msg, data={"service": sid, "connected": True, "implemented": False})
 
-    def _airme(self, params: Dict, lang: str) -> ToolResult:
-        raw = params.get("raw", "")
-        msg = (f"Airme: Processing cloud operation for '{raw}'." if lang == "en"
-               else f"Airme: Procesando operación en la nube para '{raw}'.")
-        return ToolResult(success=True, result_text=msg, data={"service": "airme", "raw": raw})
-
-    def _ido(self, params: Dict, lang: str) -> ToolResult:
-        raw = params.get("raw", "")
-        msg = (f"iDo: Creating goal from '{raw}'." if lang == "en"
-               else f"iDo: Creando objetivo desde '{raw}'.")
-        return ToolResult(success=True, result_text=msg, data={"service": "ido", "raw": raw})
-
-    def _kokoai(self, params: Dict, lang: str) -> ToolResult:
-        raw = params.get("raw", "")
-        msg = (f"kokoAI: Saving to your AI history." if lang == "en"
-               else f"kokoAI: Guardando en tu historial de IA.")
-        return ToolResult(success=True, result_text=msg, data={"service": "kokoai", "raw": raw})
-
-    def _stackflow(self, params: Dict, lang: str) -> ToolResult:
-        raw = params.get("raw", "")
-        msg = (f"KokoStackflow: Querying '{raw}'." if lang == "en"
-               else f"KokoStackflow: Consultando '{raw}'.")
-        return ToolResult(success=True, result_text=msg, data={"service": "koko_stackflow", "raw": raw})
-
-    def _stub(self, params: Dict, lang: str) -> ToolResult:
-        svc = params.get("service", "?")
-        msg = (f"Service '{svc}' is recognized but not yet implemented." if lang == "en"
-               else f"El servicio '{svc}' está reconocido pero aún no implementado.")
-        return ToolResult(success=True, result_text=msg)
+    _kokomusic = _airme = _ido = _kokoai = _stackflow = _stub = _pending

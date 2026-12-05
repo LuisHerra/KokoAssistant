@@ -98,7 +98,7 @@ class TestEmailExtension(unittest.TestCase):
         self.assertEqual(intents[1].depends_on, 0)
 
     def test_orchestrator_photo_email_piping(self):
-        orch = KokoOrchestrator(play_audio=False)
+        orch = KokoOrchestrator(play_audio=False, on_confirm_action=lambda info: True)  # Phase 0: user approves
         mock_img = Image.new("RGB", (640, 480), color=(50, 100, 150))
 
         with patch("koko.tools.camera_tool.capture_screen_image", return_value=mock_img):

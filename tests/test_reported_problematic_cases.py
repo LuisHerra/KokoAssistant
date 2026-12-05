@@ -37,7 +37,7 @@ class TestReportedProblematicCases(unittest.TestCase):
             self.assertEqual(sent_msg['To'], 'herrak.business@gmail.com')
 
     def test_case2_email_with_previous_summary_standalone_turn(self):
-        orch = KokoOrchestrator(play_audio=False)
+        orch = KokoOrchestrator(play_audio=False, on_confirm_action=lambda info: True)  # Phase 0: user approves
         email_ext = orch.extension_manager.get_extension("email_custom")
         if email_ext:
             email_ext.config = {"email_address": "koko@example.com", "app_password": "pass"}
@@ -171,7 +171,7 @@ class TestReportedProblematicCases(unittest.TestCase):
         self.assertEqual(intents2[0].parameters.get('action'), 'execute_command')
         self.assertEqual(intents2[0].parameters.get('folder_hint', '').lower(), 'kokoassistant')
 
-        orch = KokoOrchestrator(play_audio=False)
+        orch = KokoOrchestrator(play_audio=False, on_confirm_action=lambda info: True)  # Phase 0: user approves
         orch.session_manager.clear_active_history()
 
         # Simulate Turn 1: Discuss command

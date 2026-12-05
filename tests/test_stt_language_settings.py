@@ -52,7 +52,10 @@ def test_groq_stt_provider_language_handling():
     assert "language" not in call_kwargs
 
 
-def test_ipc_server_update_assistant_config():
+def test_ipc_server_update_assistant_config(tmp_path, monkeypatch):
+    # update_assistant_config persists to ./config.yaml: we run in a temporary
+    # folder so we never overwrite the developer's real config.yaml.
+    monkeypatch.chdir(tmp_path)
     orch = KokoOrchestrator(play_audio=False)
     server = KokoIPCServer(orchestrator=orch)
 

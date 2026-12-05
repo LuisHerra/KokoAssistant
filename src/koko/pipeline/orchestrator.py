@@ -32,6 +32,7 @@ from koko.providers.ai_router import AIRouter, call_base_layer, call_complex_lay
 from koko.providers.factory import ProviderFactory
 from koko.providers.tts_provider import EdgeTTSProvider
 
+from koko.security import confirmation
 from koko.security.permissions import FilesystemScope, PermissionBroker
 from koko.security.voice_auth import request_voice_confirmation
 from koko.tools.acp_tool import ACPDevTaskTool
@@ -138,8 +139,15 @@ class KokoOrchestrator:
         on_permission_prompt: Optional[Callable] = None,
         on_clarification_popup: Optional[Callable[[str], Optional[str]]] = None,
         play_audio: bool = True,
+        on_confirm_action: Optional[Callable[[Dict[str, str]], bool]] = None,
     ):
         self.config = config or load_config()
+        # ── Confirmation of dangerous actions (see koko.security.confirmation) ──
+        # on_confirm_action(info) -> bool: synchronous confirmation (e.g. CLI). If None,
+        # the action is left pending and confirmed with confirm_pending() (UI/daemon).
+        self.on_confirm_action = on_confirm_action
+        self.pending_confirmations = confirmation.PendingConfirmations()
+        self._confirmed_intent_ids: set[int] = set()
         self.persona = persona.model_copy() if persona else JARVIS_PROFILE.model_copy()
         self.on_response_speak = on_response_speak
         self.play_audio = play_audio
@@ -199,7 +207,9 @@ class KokoOrchestrator:
 
         # ── Providers ─────────────────────────────────────────────────────────
         self.provider_factory = ProviderFactory(self.config)
-        self.tts_provider = EdgeTTSProvider(voice="es-ES-AlvaroNeural")
+        # TTS: ElevenLabs (plugin) → Edge TTS → pyttsx3, with automatic fallback
+        from koko.providers.tts_router import TTSRouter
+        self.tts_provider = TTSRouter(self.extension_manager, edge_voice="es-ES-AlvaroNeural")
         self.ai_router = AIRouter()
 
         # ── Session & Conversation Memory ─────────────────────────────────────
@@ -892,7 +902,43 @@ class KokoOrchestrator:
         res_data = {"debug_steps": debug_steps}
         if transfer_info:
             res_data["transfer"] = transfer_info
+        confirmation_info = next(
+            (r.data["confirmation"] for r in executed_results if r.data and "confirmation" in r.data), None
+        )
+        if confirmation_info:
+            res_data["confirmation"] = confirmation_info
         return ToolResult(success=all_success, result_text=combined_str, data=res_data)
+
+    def confirm_pending(self, confirmation_id: str, approved: bool) -> ToolResult:
+        """Resolves a pending action (returned with error='confirmation_required')."""
+        pending = self.pending_confirmations.pop(confirmation_id)
+        if pending is None:
+            return ToolResult(
+                success=False,
+                result_text="Esa confirmación ya no es válida. Vuelve a pedírmelo.",
+                error="confirmation_expired",
+            )
+        es = pending.lang != "en"
+        if not approved:
+            return ToolResult(success=True, result_text="Hecho, no lo hago." if es else "OK, cancelled.",
+                              data={"cancelled": True})
+        intent = pending.intent
+        self._confirmed_intent_ids.add(id(intent))
+        try:
+            res, _steps = self._execute_single_intent(
+                intent,
+                pending.lang,
+                self.game_detector.check_mode(),
+                0.0,
+                "",
+                "",
+                None,
+            )
+        finally:
+            self._confirmed_intent_ids.discard(id(intent))
+        if res.result_text:
+            self.speak(strip_emojis(res.result_text))
+        return res
 
     def _execute_single_intent(
         self,
@@ -1182,9 +1228,37 @@ class KokoOrchestrator:
             or action in {"delete", "delete_file", "delete_dir", "move_out", "overwrite"}
         )
 
+        # ── Phase 0: mandatory confirmation for dangerous actions ──
+        # Never auto-approved. With a synchronous callback (CLI) it is asked
+        # directly; otherwise it is left pending and the UI confirms it with
+        # `confirm_action`.
+        confirm_info = confirmation.classify(tool_name, parsed_intent.parameters, lang=detected_lang)
+        if confirm_info and id(parsed_intent) not in self._confirmed_intent_ids:
+            if self.on_confirm_action is not None:
+                approved = bool(self.on_confirm_action(confirm_info))
+                if not approved:
+                    msg = "Acción cancelada." if detected_lang != "en" else "Action cancelled."
+                    return ToolResult(success=False, result_text=msg, error="confirmation_denied"), steps
+            else:
+                pending = self.pending_confirmations.add(parsed_intent, confirm_info, detected_lang)
+                steps.append({"step": "confirmation_required", "tool": tool_name, "id": pending.id})
+                msg = (
+                    f"{confirm_info['title']} Confírmalo en la isla."
+                    if detected_lang != "en"
+                    else f"{confirm_info['title']} Please confirm it in the island."
+                )
+                return ToolResult(
+                    success=False,
+                    result_text=msg,
+                    error="confirmation_required",
+                    data={"confirmation": {"id": pending.id, "tool": tool_name, **confirm_info}},
+                ), steps
+
         if needs_elevation:
             action_id = f"{tool_name}_{action or git_cmd}"
             if not self.permission_broker.is_elevated_for(action_id):
+                # The user has already confirmed above (UI/CLI); voice verification
+                # is an optional extra layer when voice_auth_enabled.
                 confirmed = request_voice_confirmation(
                     action_label=f"{tool_name} → {action or git_cmd}",
                     speak_fn=self.speak if self.config.voice_auth_enabled else None,

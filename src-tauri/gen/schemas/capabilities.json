@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capabilities for KokoAssistant","local":true,"windows":["main","toast"],"permissions":["core:default","global-shortcut:default"]}}
+{"default":{"identifier":"default","description":"Default capabilities for KokoAssistant","local":true,"windows":["island"],"permissions":["core:default","global-shortcut:default","core:window:allow-show","core:window:allow-hide","core:window:allow-set-always-on-top"]}}

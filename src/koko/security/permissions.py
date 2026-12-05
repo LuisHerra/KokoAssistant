@@ -64,6 +64,15 @@ SYSTEM_BLOCKED_PATHS: List[str] = [
 ]
 
 
+def default_user_folders() -> List[Path]:
+    """Default folders for scope=restricted when allowed_paths is empty."""
+    names = ["Desktop", "Escritorio", "Documents", "Documentos", "Downloads", "Descargas",
+             "Pictures", "Imágenes", "Music", "Música", "Videos", "Vídeos"]
+    roots = [USER_HOME, USER_HOME / "OneDrive"]
+    folders = [r / n for r in roots for n in names if (r / n).is_dir()]
+    return folders or [USER_HOME / "Documents"]
+
+
 # ── Enums ──────────────────────────────────────────────────────────────────────
 class FilesystemScope(str, enum.Enum):
     RESTRICTED = "restricted"   # Only allowed_paths
@@ -173,7 +182,7 @@ class PermissionBroker:
         self.policies = dict(policies or DEFAULT_TOOL_POLICIES)
         self.on_confirm_prompt = on_confirm_prompt
         self.filesystem_scope = filesystem_scope
-        self.allowed_paths = [Path(p) for p in (allowed_paths or [])]
+        self.allowed_paths = [Path(p) for p in (allowed_paths or [])] or default_user_folders()
         self.denied_paths = [Path(p) for p in (denied_paths or [])] + [
             Path(p) for p in SYSTEM_BLOCKED_PATHS
         ]
